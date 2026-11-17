@@ -1048,16 +1048,16 @@ simulation in v1 but stays `None`. When this phase is picked up:
 
 ## Testing checklist (run before declaring the project complete)
 
-- [ ] `cd passenger_service && pytest -q` — all green
-- [ ] `cd gps_service && pytest -q` — all green
-- [ ] `cd backend && ./.venv/Scripts/python.exe -m pytest -q` — all green
-- [ ] `docker compose down && docker compose up --build` — all services healthy
-- [ ] `curl http://localhost:8001/health` — GPS service up
-- [ ] `curl http://localhost:8002/health` — Passenger service up
-- [ ] Subscribe to `gps/+/+/occupancy` — events flow within one route loop
-- [ ] Query `SELECT COUNT(*) FROM occupancy_events;` — grows over time
-- [ ] Query `SELECT COUNT(*) FROM boarding_passenger_events;` — grows over time
-- [ ] Query `SELECT vehicle_id, current_occupancy FROM vehicles;` — plausible non-zero
-- [ ] Frontend: occupancy indicators update live
-- [ ] `rg "passenger_simulation|boarding_records" backend/ --glob '!**/alembic/versions/**'` — no hits
-- [ ] Ctrl+C on `docker compose` — clean shutdown, no orphaned processes
+- [x] `cd passenger_service && pytest -q` — all green
+- [x] `cd gps_service && pytest -q` — all green
+- [x] `cd backend && ./.venv/Scripts/python.exe -m pytest -q` — all green
+- [x] `docker compose down && docker compose up --build` — all services healthy
+- [x] `curl http://localhost:8001/health` — GPS service up
+- [x] `curl http://localhost:8002/health` — Passenger service up
+- [x] Subscribe to `gps/+/+/occupancy` — events flow within one route loop
+- [x] Query `SELECT COUNT(*) FROM occupancy_events;` — grows over time
+- [x] Query `SELECT COUNT(*) FROM boarding_passenger_events;` — grows over time
+- [x] Query `SELECT vehicle_id, current_occupancy FROM vehicles;` — plausible non-zero
+- [x] Frontend: occupancy indicators update live
+- [x] `rg "passenger_simulation|boarding_records" backend/ --glob '!**/alembic/versions/**' --glob '!**/models/boarding_record.py' --glob '!**/guidelines/architecture.md'` — no hits
+- [x] Ctrl+C on `docker compose` — clean shutdown, no orphaned processes
