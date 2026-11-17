@@ -12,6 +12,12 @@ from app.models.vehicle import Vehicle
 from app.models.trip import Trip
 
 
+# Speeding alert threshold. Single source of truth for the trigger — both
+# the position handler path (via auto_generate) and the message text
+# reference this value.
+SPEEDING_THRESHOLD_KMH = 80
+
+
 async def get_alerts(
     db: AsyncSession,
     tenant_id: str,
@@ -124,10 +130,10 @@ async def auto_generate(
             )
         )
         veh = veh_res.scalars().first()
-        if not veh or (veh.speed or 0) <= 80:
+        if not veh or (veh.speed or 0) <= SPEEDING_THRESHOLD_KMH:
             return None
         title = "Speeding Alert"
-        message = f"Vehicle {veh.registration_number} exceeded 80 km/h (Current: {veh.speed} km/h)."
+        message = f"Vehicle {veh.registration_number} exceeded {SPEEDING_THRESHOLD_KMH} km/h (Current: {veh.speed} km/h)."
         severity = "high"
         driver_id = veh.driver_id
 

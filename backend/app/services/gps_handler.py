@@ -20,7 +20,6 @@ logger = logging.getLogger(__name__)
 
 # Alert thresholds
 LOW_FUEL_THRESHOLD = 15
-SPEEDING_THRESHOLD = 65  # km/h
 
 
 async def process_gps_update(
@@ -105,14 +104,12 @@ async def _trigger_alerts(
             gps_data.fuel,
         )
 
-    # Speeding alert
-    if gps_data.speed > SPEEDING_THRESHOLD:
-        await auto_generate(db, gps_data.tenant_id, "speeding", vehicle.id)
-        logger.info(
-            "Triggered speeding alert for vehicle %s (speed: %d km/h)",
-            vehicle.id,
-            gps_data.speed,
-        )
+    await auto_generate(db, gps_data.tenant_id, "speeding", vehicle.id)
+    logger.info(
+        "Triggered speeding alert for vehicle %s (speed: %d km/h)",
+        vehicle.id,
+        gps_data.speed,
+    )
 
     # Delay alert (checked by alert service based on trip status)
     await auto_generate(db, gps_data.tenant_id, "delay", vehicle.id)

@@ -494,7 +494,7 @@ it on `vehicles` (new column), and read it in `tracking` /
   - Document new data flow: GPS service → MQTT → Backend
   - **Commit:** `docs(backend): update architecture for GPS service`
 
-- [ ] **Task 5.5: Create integration test suite**
+- [x] **Task 5.5: Create integration test suite**
   - Create `tests/test_gps_mqtt_integration.py`
   - Test: GPS service publishes → Backend receives → Vehicle updated
   - Test: Telemetry created, alerts triggered
