@@ -460,9 +460,7 @@ services:
 
 ## 12. Known Gaps after Phase 5
 
-| Gap | Severity | Restore note |
-|---|---|---|
-| `atStop` in `vehicle_update` is always `""` | Visible frontend regression | The prior in-process simulator supplied the dwell-stop name. Restore it by propagating stop/dwell state through the MQTT pipeline or deriving it reliably in the backend. |
+
 
 The Phase 5 plan premise that low-fuel and delay alerts were retired was incorrect: both remain active in `gps_handler.process_gps_update`, alongside speeding and breakdown alerts. Capacity alerts are triggered by `occupancy_service.record`.
 
@@ -473,6 +471,18 @@ The Phase 5 plan premise that low-fuel and delay alerts were retired was incorre
 | Speeding | `gps_handler.process_gps_update` when GPS speed exceeds its threshold |
 | Breakdown | `gps_handler.process_gps_update` when `engine_status` is `critical` |
 | Capacity | `occupancy_service.record` when onboard occupancy reaches the configured threshold |
+
+### Low-fuel alert message is generic
+
+When fuel crosses below `settings.LOW_FUEL_THRESHOLD`, `gps_handler`
+fires `auto_generate(db, tenant_id, "maintenance", vehicle.id)`. The
+alert appears with the generic "Maintenance Due" title and message
+rather than a fuel-specific one, because `Alert.type` is a Postgres
+enum (`alert_type_enum`) and adding a new `"low_fuel"` value requires
+an `ALTER TYPE` migration with no clean downgrade path.
+
+The alert **does** fire correctly and dedupes per vehicle. The
+operational signal is intact. Cosmetic mismatch only.
 
 ---
 
