@@ -2,18 +2,20 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from jose import JWTError
 from sqlalchemy import select
 
+from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.core.security import decode_access_token
 from app.models.tenant import Tenant
 from app.models.user import User
 from app.models.vehicle import Vehicle
+from app.models.occupancy_event import OccupancyEvent
 from app.websocket.manager import manager
 from app.services.route_progress import (
     compute_progress_pct,
@@ -140,27 +142,67 @@ async def _build_vehicle_update_message(tenant_id: str) -> dict[str, Any]:
             )
         ).all()
 
+        # One query for the most recent occupancy_event per vehicle within
+        # the lookback window. Populates the atStop field: the vehicle is
+        # considered "at a stop" if a recent event exists AND the vehicle
+        # is currently slow/stopped. This mirrors the pre-Phase-5
+        # route_simulation state (at_stop_name during dwell) without the
+        # in-memory sim state.
+        lookback = timestamp - timedelta(seconds=settings.AT_STOP_LOOKBACK_SECONDS)
+        recent_events = (
+            await db.execute(
+                select(
+                    OccupancyEvent.vehicle_id,
+                    OccupancyEvent.stop_id,
+                )
+                .where(
+                    OccupancyEvent.tenant_id == tenant_id,
+                    OccupancyEvent.position_timestamp >= lookback,
+                )
+                .order_by(
+                    OccupancyEvent.vehicle_id,
+                    OccupancyEvent.position_timestamp.desc(),
+                )
+            )
+        ).all()
+
+        # Take the most recent event per vehicle (the ORDER BY makes the
+        # first row per vehicle the newest; the dict preserves that).
+        last_stop_by_vehicle: dict[str, str] = {}
+        for vid, sid in recent_events:
+            if vid not in last_stop_by_vehicle:
+                last_stop_by_vehicle[vid] = sid
+
         vehicle_data = []
         for vehicle in vehicles:
             stops = (
                 await get_stops_cached(db, vehicle.route_id) if vehicle.route_id else []
             )
             current_occupancy = int(vehicle.current_occupancy)
+
+            # atStop: populated only when a recent occupancy_event exists
+            # AND the vehicle is currently slow/stopped. A vehicle that
+            # arrived recently but has since driven away shows nothing.
+            at_stop_name = ""
+            at_stop_id = last_stop_by_vehicle.get(vehicle.id)
+            speed = vehicle.speed or 0
+            if at_stop_id and speed <= settings.AT_STOP_SPEED_THRESHOLD_KMH and stops:
+                stops_by_id = {s.id: s.name for s in stops}
+                at_stop_name = stops_by_id.get(at_stop_id, "")
+
             vehicle_data.append(
                 {
                     "vehicleId": vehicle.id,
                     "lat": vehicle.lat,
                     "lng": vehicle.lng,
-                    "speed": vehicle.speed or 0,
+                    "speed": speed,
                     "heading": vehicle.heading or 0,
                     "fuel": round(vehicle.fuel or 100),
                     "engineStatus": vehicle.engine_status,
                     "timestamp": timestamp.isoformat(),
                     "nextStopName": get_next_stop_name(vehicle, stops),
                     "progressPct": compute_progress_pct(vehicle, stops) if stops else 0,
-                    # atStop was a sim-only field (dwell_remaining). No equivalent
-                    # in the MQTT pipeline; leaving empty. See Task 5.3a follow-up.
-                    "atStop": "",
+                    "atStop": at_stop_name,
                     "currentOccupancy": current_occupancy,
                     "seatingCapacity": vehicle.seating_capacity,
                     "remainingSeats": max(

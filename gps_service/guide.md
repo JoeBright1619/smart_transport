@@ -500,7 +500,7 @@ it on `vehicles` (new column), and read it in `tracking` /
   - Test: Telemetry created, alerts triggered
   - **Commit:** `test(backend): add GPS MQTT integration tests`
 
-- [ ] **Task 5.6: Test end-to-end flow**
+- [x] **Task 5.6: Test end-to-end flow**
   - Start MQTT broker (Mosquitto or Redis)
   - Start GPS service
   - Start backend

@@ -21,6 +21,13 @@ class Settings(BaseSettings):
     CAPACITY_ALERT_THRESHOLD: float = 0.9
     CAPACITY_ALERT_DEDUP_SECONDS: int = 300
 
+    # atStop field in WS vehicle_update (Task 5.3a restore). Mirrors
+    # passenger_service's STOP_COOLDOWN_SECONDS / STOP_SPEED_THRESHOLD_KMH
+    # for consistency — the backend decides "is the vehicle currently at
+    # a stop" using the same lookback window and speed gate.
+    AT_STOP_LOOKBACK_SECONDS: int = 60
+    AT_STOP_SPEED_THRESHOLD_KMH: int = 5
+
     DATABASE_URL: str
     REDIS_URL: str
 
