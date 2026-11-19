@@ -1,20 +1,24 @@
 # Development Setup Guide
 
 > **Purpose:** Step-by-step instructions to get the full stack running locally.
-> Covers: prerequisites, environment config, database setup, and running the services.
+> Covers: prerequisites, environment files, the Docker stack, migrations, seed
+> data, RabbitMQ, tests, and troubleshooting.
+>
+> **Supported path is Docker.** The stack runs seven services under
+> `docker compose`. A short "Native development" section at the end covers the
+> backend-only workflow if you need it, but the Docker path is what the
+> README, CI, and the distributed-systems verification steps assume.
 
 ---
 
 ## Prerequisites
 
-Ensure the following are installed before starting:
-
 | Tool | Version | Install |
 |---|---|---|
-| Python | 3.11+ | [python.org](https://python.org) |
-| Node.js | 18+ | [nodejs.org](https://nodejs.org) |
 | Docker Desktop | Latest | [docker.com](https://docker.com/products/docker-desktop) |
 | Git | Any | [git-scm.com](https://git-scm.com) |
+| Node.js | 18+ | [nodejs.org](https://nodejs.org) — only if you are working on the frontend |
+| Python | 3.11+ | [python.org](https://python.org) — only if you are doing native backend development |
 
 ---
 
@@ -22,186 +26,313 @@ Ensure the following are installed before starting:
 
 ```bash
 git clone <repo-url>
-cd "final year project/smart_transport"
+cd smart_transport
 ```
+
+All commands below are run **from the repository root** unless stated otherwise.
 
 ---
 
-## 2. Start Infrastructure (PostgreSQL + Redis)
+## 2. The Stack at a Glance
 
-A `docker-compose.yml` at the repo root runs PostgreSQL and Redis:
+`docker-compose.yml` runs seven services:
 
-```yaml
-# docker-compose.yml
-services:
-  db:
-    image: postgres:15
-    environment:
-      POSTGRES_USER: transport
-      POSTGRES_PASSWORD: transport
-      POSTGRES_DB: transport_db
-    ports:
-      - "5432:5432"
-    volumes:
-      - pgdata:/var/lib/postgresql/data
+| Service | Image | Port(s) | Purpose |
+|---|---|---|---|
+| `db` | `postgres:15` | `5432` | Primary datastore |
+| `redis` | `redis:7-alpine` | `6379` | Cache + WebSocket pub/sub |
+| `mqtt` | `eclipse-mosquitto:2` | `1883`, `9001` (WS) | Event transport between services |
+| `rabbitmq` | `rabbitmq:3-management` | `5672` (AMQP), `15672` (UI) | Async work queue (positions, occupancy) |
+| `backend` | built from `backend/Dockerfile` | `8000` | FastAPI app, REST + WebSocket, MQTT subscribers |
+| `gps_service` | built from `gps_service/Dockerfile` | `8001` | Simulates bus positions → MQTT |
+| `passenger_service` | built from `passenger_service/Dockerfile` | `8002` | Derives occupancy → MQTT |
 
-  redis:
-    image: redis:7-alpine
-    ports:
-      - "6379:6379"
-
-volumes:
-  pgdata:
-```
-
-```bash
-# From the repo root
-docker compose up -d
-```
-
-Verify both are running:
-```bash
-docker compose ps
-```
+`backend` waits for `db`, `redis`, and `rabbitmq` to report `healthy`, and for
+`mqtt` to be `started`, before it boots. The two simulation services wait for
+`backend` to be `healthy`.
 
 ---
 
-## 3. Backend Setup
+## 3. Environment Files
 
-```bash
-cd backend
+Two `.env` files are involved, and they serve **different** purposes. Both
+must exist before `docker compose up` succeeds.
 
-# Create and activate virtualenv
-python -m venv .venv
+> Both files contain secrets and **must be gitignored**. Verify with
+> `git check-ignore .env backend/.env` — it should print both paths.
 
-# Windows
-.venv\Scripts\activate
-# macOS / Linux
-source .venv/bin/activate
+### 3a. Repo-root `.env` — Compose interpolation
 
-# Install dependencies
-pip install -r requirements.txt
-```
-
-### Configure Environment Variables
-
-```bash
-# Copy the template
-cp .env.example .env
-```
-
-Edit `backend/.env` with these values for local development:
+Compose reads `${...}` references in `docker-compose.yml` from this file.
+Currently it only needs the GPS service token, which is shared by `backend`,
+`gps_service`, and `passenger_service`:
 
 ```env
-DEBUG=true
+GPS_SERVICE_TOKEN=stk_live_<paste-your-token>
+GPS_SERVICE_TENANT_ID=ten-demo-001
+```
+
+If `GPS_SERVICE_TOKEN` is empty, the backend still boots but the two
+simulation services will fail their backend auth calls.
+
+### 3b. `backend/.env` — application config
+
+`backend/app/core/config.py` loads `backend/.env` via `pydantic-settings`.
+The file must provide every setting that has **no default** in `Settings`:
+`SECRET_KEY`, `CORS_ORIGINS`, `DATABASE_URL`, `REDIS_URL`.
+
+Template (values shown are safe local-dev defaults):
+
+```env
+DEBUG=false
 SECRET_KEY=dev-secret-key-change-in-production-32chars
 ALGORITHM=HS256
 ACCESS_TOKEN_EXPIRE_MINUTES=15
 REFRESH_TOKEN_EXPIRE_DAYS=7
 CORS_ORIGINS=http://localhost:5173
 
-DATABASE_URL=postgresql+asyncpg://transport:transport@localhost:5432/transport_db
-REDIS_URL=redis://localhost:6379/0
+# Host `db` is the Compose service name. Use `localhost` only for native dev.
+DATABASE_URL=postgresql+asyncpg://transport:transport@db:5432/transport_db
 
-SUPERADMIN_PASSWORD=Admin@123456
-SEED_PASSWORD=Password123!
-RUN_SEED=true
+# Overridden by docker-compose.yml to redis://redis:6379/0 in Docker.
+# Use redis://localhost:6379/0 only for native dev.
+REDIS_URL=redis://redis:6379/0
+
+# Shared with the repo-root .env; the backend accepts this token as the
+# GPS service identity (maps to GPS_SERVICE_TENANT_ID below).
+GPS_SERVICE_TOKEN=stk_live_<paste-your-token>
+GPS_SERVICE_TENANT_ID=ten-demo-001
+
+# Optional: email. Leave EMAIL_BACKEND=console to skip SMTP entirely.
+EMAIL_BACKEND=console
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USER=
+SMTP_PASSWORD=
+SMTP_FROM_NAME=Smart Transport
+
+# RabbitMQ (see section 7). Overridden by docker-compose.yml in Docker.
+RABBITMQ_URL=amqp://spt:spt@localhost:5672/
 ```
 
-### Run Migrations
-
-```bash
-alembic upgrade head
-```
-
-### Seed the Database
-
-```bash
-python -m app.core.seed
-```
-
-Expected output:
-```
-[seed] Superadmin created: superadmin@platform.local
-[seed] Demo tenant created: EcoFleet Ltd (ten-demo-001)
-[seed] Users seeded: 4
-[seed] Routes seeded: 2 (6 stops total)
-[seed] Drivers seeded: 3
-[seed] Vehicles seeded: 4
-[seed] Maintenance records seeded: 2
-[seed] Alerts seeded: 3
-[seed] Done.
-```
-
-### Start the Backend
-
-```bash
-uvicorn main:app --reload --port 8000
-```
-
-Backend is running at: `http://localhost:8000`
-Interactive API docs: `http://localhost:8000/docs`
+**Why two files?** `docker-compose.yml` interpolates `${GPS_SERVICE_TOKEN}`
+from the repo-root `.env` and injects `environment:` values into containers;
+`backend/.env` is read by the app itself. Some variables appear in both.
+Inside Docker, Compose's `environment:` wins over `backend/.env` — so the
+`DATABASE_URL` host `db` and `REDIS_URL` host `redis` (or `localhost`, only
+when running natively) are correct in both modes.
 
 ---
 
-## 4. Frontend Setup
+## 4. Start the Stack
+
+```bash
+docker compose up -d
+```
+
+Wait for `backend` and `rabbitmq` to report `healthy`:
+
+```bash
+docker compose ps
+```
+
+Expected: all seven services `Up`, with `backend`, `db`, `redis`, and
+`rabbitmq` marked `(healthy)`.
+
+| Endpoint | URL |
+|---|---|
+| API | `http://localhost:8000` |
+| API docs (Swagger) | `http://localhost:8000/docs` |
+| GPS service | `http://localhost:8001/status` |
+| Passenger service | `http://localhost:8002/status` |
+| RabbitMQ management UI | `http://localhost:15672` |
+| PostgreSQL | `localhost:5432` |
+| Redis | `localhost:6379` |
+| MQTT | `localhost:1883` (WebSocket: `localhost:9001`) |
+
+---
+
+## 5. Migrations and Seed Data
+
+Always run these **inside the container** — running them from the host will
+connect to your local Postgres, not the Compose one.
+
+```bash
+docker compose exec backend alembic upgrade head
+docker compose exec backend python -m app.core.seed
+```
+
+The seed prints progress lines and ends with `[seed] Done.` It creates the
+demo tenant, users, routes, stops, drivers, vehicles, trips, historical
+analytics, maintenance records, and alerts. Re-running is safe (idempotent).
+
+> `alembic.ini` hardcodes a placeholder `sqlalchemy.url`, but `alembic/env.py`
+> overrides it from `settings.DATABASE_URL` at runtime — so the container's
+> `DATABASE_URL` (from `backend/.env`) is what migrations actually use. Do not
+> edit `alembic.ini` to point at a real database.
+
+---
+
+## 6. Run the Frontend
 
 ```bash
 cd frontend
-
-# Install dependencies
 npm install
-
-# Start the dev server
 npm run dev
 ```
 
-Frontend is running at: `http://localhost:5173`
+Frontend runs at `http://localhost:5173` and points at
+`http://localhost:8000` + `ws://localhost:8000` by default.
+
+Within ~10 seconds of the stack being up, the Vehicle Tracking page should
+show buses moving along their routes.
 
 ---
 
-## 5. Verify Everything Works
+## 7. RabbitMQ
 
-Open `http://localhost:5173` and log in with the demo credentials:
+The stack uses RabbitMQ as a durable buffer between MQTT ingestion and the
+database. MQTT subscribers enqueue positions and occupancy events; separate
+worker processes consume from RabbitMQ and do the DB writes. This decouples
+ingest from persistence — a slow or stalled database no longer stalls the
+MQTT consumer.
 
-| Role | Email | Password |
-|---|---|---|
-| Admin | `admin@ecofleet.rw` | `Password123!` |
-| Operator | `operator@ecofleet.rw` | `Password123!` |
-| Dispatcher | `dispatcher@ecofleet.rw` | `Password123!` |
-| Passenger | `passenger@ecofleet.rw` | `Password123!` |
-| Superadmin | `superadmin@platform.local` | `Admin@123456` |
+### Connection details
 
-Check that:
-- [ ] Dashboard loads with KPI cards
-- [ ] Vehicle Tracking map shows 2 active vehicles
-- [ ] WebSocket connection is established (vehicles move every 5 seconds)
-- [ ] Alerts page shows 2 unacknowledged alerts
+| Setting | Value |
+|---|---|
+| AMQP URL (inside Docker) | `amqp://spt:spt@rabbitmq:5672/` |
+| AMQP URL (from host, native dev) | `amqp://spt:spt@localhost:5672/` |
+| Management UI | `http://localhost:15672` |
+| Management UI login | `spt` / `spt` |
 
----
+### Why `spt`/`spt`, not `guest`/`guest`
 
-## 6. Running Tests
+RabbitMQ's built-in `guest` user is restricted to **loopback connections
+only**. That works for the management UI on `localhost:15672`, but the
+`backend` container connecting to `rabbitmq:5672` over the Compose network is
+**rejected** by `guest`. So the broker is configured with a non-`guest` user:
+
+```yaml
+environment:
+  RABBITMQ_DEFAULT_USER: spt
+  RABBITMQ_DEFAULT_PASS: spt
+```
+
+> **Production must override these credentials.** They exist for local dev
+> only. Set `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (and the
+> corresponding `RABBITMQ_URL`) from your secrets manager in any deployed
+> environment.
+
+### Persistence
+
+Queued messages are stored in the `rabbitmq_data` named volume, so
+`docker compose restart rabbitmq` keeps them. To drop queued messages on
+purpose:
 
 ```bash
-cd backend
+docker compose down -v rabbitmq
+```
 
-# Run all tests
-pytest
+### Healthcheck
 
-# Run with coverage report
-pytest --cov=app --cov-report=term-missing
+`rabbitmq` uses `rabbitmq-diagnostics -q ping` with a 30-second
+`start_period` (first boot initializes the Erlang cookie and Mnesia).
+`backend.depends_on.rabbitmq.condition: service_healthy` means the backend
+will not start until the broker answers.
 
-# Run tenant isolation tests only
-pytest tests/test_tenant_isolation.py -v
+### Verifying
+
+```bash
+docker compose ps rabbitmq          # expect (healthy)
+curl.exe -s -o NUL -w "%{http_code}`n" http://localhost:15672   # PowerShell: expect 200
+# or, portable:
+(Invoke-WebRequest -UseBasicParsing http://localhost:15672).StatusCode
 ```
 
 ---
 
-## Common Issues
+## 8. Verify It Works
+
+- [ ] `docker compose ps` — seven services `Up`, `backend`/`db`/`redis`/`rabbitmq` `(healthy)`
+- [ ] `http://localhost:15672` — RabbitMQ UI loads (`spt` / `spt`)
+- [ ] `http://localhost:8001/status` — GPS service reports OK
+- [ ] `http://localhost:8002/status` — Passenger service reports OK
+- [ ] `http://localhost:5173` — log in (see [README → Demo Credentials](../README.md#demo-credentials))
+- [ ] Vehicle Tracking page shows at least one bus moving, refreshed every ~5 s
+- [ ] `docker compose logs -f backend` shows MQTT position events being received
+
+---
+
+## 9. Running Tests
+
+From the repository root (uses the repo-root `.venv`):
+
+```powershell
+./.venv/Scripts/python.exe -m pytest backend/tests -q
+```
+
+Inside the container (same tests, container's Python):
+
+```bash
+docker compose exec backend pytest -q
+```
+
+The test suite uses in-memory SQLite, not Postgres, so it does not need the
+stack running. Tests marked `@pytest.mark.integration` do need the stack
+(RabbitMQ in particular) and are skipped by default:
+
+```bash
+./.venv/Scripts/python.exe -m pytest backend/tests -q -m integration
+```
+
+---
+
+## 10. Native Development (Advanced, Optional)
+
+Only needed if you want to run `uvicorn` on the host with hot-reload instead
+of inside Docker. Everything except the backend still runs in Compose.
+
+```bash
+# From the repo root
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1      # PowerShell
+pip install -r backend/requirements.txt
+
+# Bring up only the infrastructure
+docker compose up -d db redis mqtt rabbitmq
+```
+
+In `backend/.env`, switch the host names to `localhost`:
+
+```env
+DATABASE_URL=postgresql+asyncpg://transport:transport@localhost:5432/transport_db
+REDIS_URL=redis://localhost:6379/0
+RABBITMQ_URL=amqp://spt:spt@localhost:5672/
+```
+
+Then, from `backend/`:
+
+```bash
+alembic upgrade head
+python -m app.core.seed
+uvicorn main:app --reload --port 8000
+```
+
+> The Docker path is canonical. Native dev is supported for backend iteration
+> only; `gps_service` and `passenger_service` are expected to run in Compose.
+
+---
+
+## 11. Common Issues
 
 | Problem | Cause | Fix |
 |---|---|---|
-| `connection refused` on DB | PostgreSQL container not running | `docker compose up -d` |
-| `alembic: No module named 'app'` | Virtualenv not activated | Activate `.venv` first |
-| Frontend shows old mock data | Backend not connected | Confirm backend is on port 8000; check `VITE_API_URL` in frontend `.env` |
-| WebSocket not connecting | Redis not running | `docker compose up -d redis` |
+| `backend` crash-loops on start | Required setting missing from `backend/.env` | Ensure `SECRET_KEY`, `CORS_ORIGINS`, `DATABASE_URL`, `REDIS_URL` are all present |
+| `connection refused` on DB | `db` container not up | `docker compose up -d db`; check `docker compose ps` |
+| `backend` stuck waiting to start | `rabbitmq` not `healthy` yet | `docker compose logs rabbitmq`; first boot can take ~30 s |
+| MQTT subscriber silent | `mqtt` container not up | `docker compose ps mqtt`; `docker compose logs mqtt` |
+| `alembic: No module named 'app'` | Running from wrong dir / venv not active | `docker compose exec backend alembic ...` (recommended), or activate `.venv` and `cd backend` |
+| Frontend shows stale data | Backend not reachable | Confirm `http://localhost:8000/docs` loads and `VITE_API_URL` is set |
+| WebSocket not connecting | Redis down | `docker compose up -d redis` |
+| `guest` login rejected on RabbitMQ | Connecting over network as `guest` | Use `spt` / `spt` (see section 7) |

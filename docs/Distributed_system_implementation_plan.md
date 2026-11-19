@@ -76,7 +76,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
   - `backend/app/core/config.py`: `RABBITMQ_URL: str = "amqp://guest:guest@localhost:5672/"` (local default for non-docker dev).
   - **Commit:** `backend: add RABBITMQ_URL to config`
 
-- [ ] **Task 0.3: Verify the queue is up.**
+- [x] **Task 0.3: Verify the queue is up.**
   - `docker compose up -d` — all services healthy including rabbitmq.
   - `curl http://localhost:15672` returns 200.
   - Document manual setup (default user, vhost) in `docs/Dev-Setup.md`.
