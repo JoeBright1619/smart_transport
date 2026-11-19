@@ -117,7 +117,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
   - Tests: publish round-trips through a fake channel; publisher confirm failure raises; JSON serialization matches the schema.
   - **Commit:** `backend: implement RabbitMQ producer`
 
-- [ ] **Task 1.4: Implement RabbitMQ consumer.**
+- [x] **Task 1.4: Implement RabbitMQ consumer.**
   - File: `backend/app/queue/rabbitmq.py` (consumer half).
   - Uses `aio-pika` consumer with `prefetch_count=1` (don't flood one worker).
   - `consume(queue_name, handler)` — declares the queue, binds, iterates messages, calls `handler` on each, ACKs on success, NACKs on failure.

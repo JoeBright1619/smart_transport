@@ -13,6 +13,7 @@ and Phase 3.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Awaitable, Callable, Protocol, runtime_checkable
 
 MessageHandler = Callable[[dict], Awaitable[None]]
@@ -24,18 +25,22 @@ returning normally indicates success (and therefore ACK)."""
 class QueueConsumer(Protocol):
     """Consumes messages from a named queue and invokes a handler for each."""
 
-    async def consume(self, queue_name: str, handler: MessageHandler) -> None:
-        """Consume ``queue_name``, invoking ``handler`` for each message.
+    async def consume(
+        self,
+        queue_name: str,
+        handler: MessageHandler,
+        *,
+        stop: asyncio.Event,
+    ) -> None:
+        """Consume ``queue_name``, invoking ``handler`` for each message,
+        until ``stop`` is set.
 
         Implementations must:
         - Use a bounded prefetch (``prefetch_count=1`` in the aio-pika impl)
           so a single slow handler cannot unboundedly buffer messages.
         - ACK on handler success, NACK on handler exception. Retry/DLQ policy
           lives above this layer (Phase 2/3 workers), not inside the consumer.
-        - Run until cancelled. On cancellation, finish the in-flight message
-          (do not abandon it mid-handler) then exit cleanly.
-
-        The handler raises on failure; the consumer translates that into a
-        NACK. A handler that swallows its own exceptions is a bug.
+        - Finish the in-flight message before exiting when ``stop`` is set.
+          The handler's ACK/NACK must be sent before ``consume`` returns.
         """
         ...
