@@ -100,7 +100,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
   - Tests: validation succeeds for valid payloads, fails for missing/invalid fields, round-trip serialization preserves all fields.
   - **Commit:** `backend: add queue message schemas`
 
-- [ ] **Task 1.2: Create producer/consumer interfaces.**
+- [x] **Task 1.2: Create producer/consumer interfaces.**
   - Files: `backend/app/queue/producer.py`, `backend/app/queue/consumer.py`.
   - `QueueProducer` protocol: `async def publish(queue_name: str, message: BaseModel) -> None`.
   - `QueueConsumer` protocol: `async def consume(queue_name: str, handler: Callable[[dict], Awaitable[None]]) -> None` (runs until cancelled).
