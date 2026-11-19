@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from sqlalchemy import select
 
+from app.models.alert import Alert
 from app.models.telemetry import Telemetry
 from app.models.vehicle import Vehicle
 from app.schemas.gps import GPSPositionUpdate
@@ -159,20 +160,26 @@ async def test_process_gps_update_triggers_low_fuel_alert(
         assert len(maintenance_calls) >= 1
 
 
-async def test_process_gps_update_triggers_speeding_alert(
+async def test_process_gps_update_creates_speeding_alert_when_fast(
     db, vehicle, make_gps_payload
 ):
-    """Test that speeding alert is triggered when speed exceeds threshold."""
-    gps_data = make_gps_payload(vehicle, speed=80)
+    """A GPS update above the 80 km/h threshold must create a speeding
+    alert row via ``auto_generate``."""
+    gps_data = make_gps_payload(vehicle, speed=90, fuel=90)
 
-    with patch(
-        "app.services.gps_handler.auto_generate", new_callable=AsyncMock
-    ) as mock_alert:
-        result = await gps_handler.process_gps_update(db, gps_data)
-        assert result["status"] == "processed"
-        call_args = mock_alert.call_args_list
-        speeding_calls = [c for c in call_args if c[0][2] == "speeding"]
-        assert len(speeding_calls) >= 1
+    result = await gps_handler.process_gps_update(db, gps_data)
+    assert result["status"] == "processed"
+
+    speeding = await db.scalar(
+        select(Alert).where(
+            Alert.vehicle_id == vehicle.id,
+            Alert.type == "speeding",
+            Alert.is_acknowledged.is_(False),
+        )
+    )
+    assert speeding is not None
+    assert speeding.type == "speeding"
+    assert speeding.severity == "high"
 
 
 async def test_process_gps_update_triggers_breakdown_alert(
@@ -227,18 +234,26 @@ async def test_no_low_fuel_alert_when_already_low(db, vehicle, make_gps_payload)
 async def test_process_gps_update_no_speeding_alert_when_normal(
     db, vehicle, make_gps_payload
 ):
-    """Test normal GPS update with no speeding alert."""
+    """A GPS update at 45 km/h (below the 80 km/h threshold) must not
+    create a speeding alert. ``gps_handler`` calls ``auto_generate``
+    unconditionally; ``auto_generate`` applies the threshold and returns
+    ``None`` for a normal-speed update. So the test asserts on the
+    resulting DB state, not on the mock call list.
+    """
 
-    gps_data = make_gps_payload(vehicle, fuel=90)
+    gps_data = make_gps_payload(vehicle, fuel=90)  # speed defaults to 45
 
-    with patch(
-        "app.services.gps_handler.auto_generate", new_callable=AsyncMock
-    ) as mock_alert:
-        result = await gps_handler.process_gps_update(db, gps_data)
-        assert result["status"] == "processed"
-        call_args = mock_alert.call_args_list
-        speeding_calls = [c for c in call_args if c[0][2] == "speeding"]
-        assert len(speeding_calls) == 0
+    result = await gps_handler.process_gps_update(db, gps_data)
+    assert result["status"] == "processed"
+
+    speeding = await db.scalar(
+        select(Alert).where(
+            Alert.vehicle_id == vehicle.id,
+            Alert.type == "speeding",
+            Alert.is_acknowledged.is_(False),
+        )
+    )
+    assert speeding is None
 
 
 async def test_process_gps_update_multiple_vehicles(
