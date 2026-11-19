@@ -24,6 +24,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+
   mqtt:
     image: eclipse-mosquitto:2
     ports:
@@ -33,6 +34,24 @@ services:
       - ./mqtt/mosquitto.conf:/mosquitto/config/mosquitto.conf
       - mqtt_data:/mosquitto/data
       - mqtt_log:/mosquitto/log
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: spt
+      RABBITMQ_DEFAULT_PASS: spt
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
   backend:
     build:
       context: ./backend
@@ -56,6 +75,7 @@ services:
       MQTT_CLIENT_ID: smart-transport-backend
       MQTT_USERNAME: ""
       MQTT_PASSWORD: ""
+      RABBITMQ_URL: amqp://spt:spt@rabbitmq:5672/
       # Bootstrap service token — shared with gps_service.
       GPS_SERVICE_TOKEN: ${GPS_SERVICE_TOKEN}
       GPS_SERVICE_TENANT_ID: ${GPS_SERVICE_TENANT_ID:-ten-demo-001}
@@ -72,6 +92,8 @@ services:
         condition: service_healthy
       mqtt:
         condition: service_started
+      rabbitmq:
+        condition: service_healthy
 
   gps_service:
     build:
@@ -102,6 +124,7 @@ services:
         condition: service_healthy
       mqtt:
         condition: service_started
+
   passenger_service:
     build:
       context: .
@@ -128,7 +151,9 @@ services:
         condition: service_healthy
       mqtt:
         condition: service_started
+
 volumes:
   pgdata:
   mqtt_data:
   mqtt_log:
+  rabbitmq_data:

@@ -38,6 +38,11 @@ class Settings(BaseSettings):
     MQTT_PASSWORD: str = ""
     MQTT_CLIENT_ID: str = "smart-transport-backend"
 
+    # RabbitMQ (async processing pipeline — Phase 1+)
+    # Default targets local non-Docker dev; Docker Compose overrides via
+    # environment: RABBITMQ_URL=amqp://spt:spt@rabbitmq:5672/.
+    RABBITMQ_URL: str = "amqp://spt:spt@localhost:5672/"
+
     # Dev-only bootstrap service token. Prefer real rows in `service_tokens`.
     # If set, this token is accepted and maps to GPS_SERVICE_TENANT_ID.
     GPS_SERVICE_TOKEN: str = ""
