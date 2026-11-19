@@ -108,7 +108,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
   - Tests: a fake in-memory `QueueProducer`/`QueueConsumer` pair satisfying the protocols.
   - **Commit:** `backend: add queue producer/consumer interfaces`
 
-- [ ] **Task 1.3: Implement RabbitMQ producer.**
+- [x] **Task 1.3: Implement RabbitMQ producer.**
   - File: `backend/app/queue/rabbitmq.py` (producer half).
   - Uses `aio-pika` (`pip install aio-pika`).
   - `publish(queue_name, message)` — declares the queue if missing, publishes as JSON, uses publisher confirms (`publisher_confirms=True`) so publish failures are visible.

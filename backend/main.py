@@ -40,6 +40,7 @@ from app.routers import (
     service_vehicles,
 )
 from app.websocket import tracking
+from app.queue import producer
 
 logger = logging.getLogger(__name__)
 
@@ -195,6 +196,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             auto_start_task.cancel()
             with suppress(asyncio.CancelledError):
                 await auto_start_task
+        # Close the queue producer if it ever connected.
+        await producer.close()
         await engine.dispose()
 
 
