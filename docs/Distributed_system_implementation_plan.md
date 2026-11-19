@@ -92,7 +92,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
 
 ### Tasks
 
-- [ ] **Task 1.1: Create queue message schemas.**
+- [x] **Task 1.1: Create queue message schemas.**
   - File: `backend/app/queue/messages.py`.
   - `PositionMessage` (Pydantic v2): wraps `GPSPositionUpdate` plus `correlation_id: str`, `enqueued_at: datetime`.
   - `OccupancyMessage`: wraps `OccupancyEvent` plus the same metadata.
