@@ -181,7 +181,7 @@ class RabbitMQConsumer:
         """Consume ``queue_name`` until ``stop`` is set.
 
         ACK on handler success, NACK-with-requeue on handler exception.
-        The iterator uses ``timeout=1.0`` so ``stop`` is checked at least
+        Polls ``queue.get(timeout=1.0)`` so ``stop`` is checked at least
         once per second even when the queue is idle. Messages in flight when
         ``stop`` is set are requeued for the next consumer.
         """
@@ -197,22 +197,23 @@ class RabbitMQConsumer:
         )
 
         try:
-            async with queue.iterator(timeout=1.0) as it:
-                async for message in it:
-                    if stop.is_set():
-                        await message.reject(requeue=True)
-                        break
-                    try:
-                        body = json.loads(message.body)
-                        await handler(body)
-                    except Exception:
-                        logger.exception(
-                            "Handler raised on %s; NACK (requeue=True)",
-                            queue_name,
-                        )
-                        await message.reject(requeue=True)
-                    else:
-                        await message.ack()
+            while not stop.is_set():
+                try:
+                    message = await queue.get(timeout=1.0)
+                except aio_pika.exceptions.QueueEmpty:
+                    # No message within 1s — loop back, re-check stop.
+                    continue
+                try:
+                    body = json.loads(message.body)
+                    await handler(body)
+                except Exception:
+                    logger.exception(
+                        "Handler raised on %s; NACK (requeue=True)",
+                        queue_name,
+                    )
+                    await message.reject(requeue=True)
+                else:
+                    await message.ack()
         finally:
             if self._channel is not None:
                 await self._channel.close()

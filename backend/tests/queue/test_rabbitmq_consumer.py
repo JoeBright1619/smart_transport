@@ -4,17 +4,21 @@ The fakes model the aio_pika shapes we touch:
 - connection.channel() -> channel
 - channel.set_qos(prefetch_count=...) (awaited, returns None)
 - channel.declare_queue(name, durable=True) -> queue
-- queue.iterator(timeout=...) -> async context manager yielding an
-  async iterator of messages
+- queue.get(timeout=...) -> message, or raises aio_pika.exceptions.QueueEmpty
 - message.body (bytes), message.ack(), message.reject(requeue=...)
+
+The fake queue signals "exhausted" by setting a stop event, so unit tests
+terminate. A real queue blocks forever (until timeout) when empty; the
+consumer's loop is written for that behavior, and the tests work around it
+by pre-setting or auto-setting ``stop``.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any
 
+import aio_pika
 
 from app.queue.rabbitmq import RabbitMQConsumer
 
@@ -23,7 +27,7 @@ class _FakeMessage:
     def __init__(self, body: bytes) -> None:
         self.body = body
         self.acked = False
-        self.rejected: list[bool] = []  # list of requeue args
+        self.rejected: list[bool] = []
 
     async def ack(self) -> None:
         self.acked = True
@@ -32,35 +36,29 @@ class _FakeMessage:
         self.rejected.append(requeue)
 
 
-class _FakeIterator:
-    """Yields a fixed list of messages then exits (cleanly)."""
-
-    def __init__(self, messages: list[_FakeMessage]) -> None:
-        self._messages = list(messages)
-
-    def __aiter__(self) -> "_FakeIterator":
-        return self
-
-    async def __anext__(self) -> _FakeMessage:
-        if not self._messages:
-            raise StopAsyncIteration
-        return self._messages.pop(0)
-
-    async def __aenter__(self) -> "_FakeIterator":
-        return self
-
-    async def __aexit__(self, *exc: Any) -> None:
-        return None
-
-
 class _FakeQueue:
-    def __init__(self, messages: list[_FakeMessage]) -> None:
-        self._messages = messages
-        self.iterator_kwargs: dict[str, Any] = {}
+    """Models ``queue.get(timeout=...)``: returns messages, then raises
+    ``QueueEmpty`` on exhaustion. On exhaustion, sets ``stop_event`` (if
+    provided) so a unit test consuming a finite batch terminates.
+    ``message_count`` tracks remaining messages, matching RabbitMQ's
+    ``declaration_result.message_count``."""
 
-    def iterator(self, **kwargs: Any) -> _FakeIterator:
-        self.iterator_kwargs = kwargs
-        return _FakeIterator(self._messages)
+    def __init__(
+        self,
+        messages: list[_FakeMessage],
+        stop_event: asyncio.Event | None = None,
+    ) -> None:
+        self._messages = list(messages)
+        self.message_count = len(messages)
+        self._stop_event = stop_event
+
+    async def get(self, timeout: float | None = None) -> _FakeMessage:
+        if not self._messages:
+            if self._stop_event is not None:
+                self._stop_event.set()
+            raise aio_pika.exceptions.QueueEmpty()
+        self.message_count -= 1
+        return self._messages.pop(0)
 
 
 class _FakeChannel:
@@ -95,8 +93,9 @@ class _FakeConnection:
 
 def _make_consumer(
     messages: list[_FakeMessage],
-) -> tuple[RabbitMQConsumer, _FakeChannel, _FakeQueue, _FakeConnection]:
-    queue = _FakeQueue(messages)
+) -> tuple[RabbitMQConsumer, _FakeChannel, _FakeQueue, _FakeConnection, asyncio.Event]:
+    stop = asyncio.Event()
+    queue = _FakeQueue(messages, stop_event=stop)
     channel = _FakeChannel(queue)
     connection = _FakeConnection(channel)
 
@@ -104,29 +103,27 @@ def _make_consumer(
         return connection
 
     consumer = RabbitMQConsumer("amqp://test", connect_factory=factory)
-    return consumer, channel, queue, connection
+    return consumer, channel, queue, connection, stop
+
+
+async def _noop_handler(_body: dict) -> None:
+    return None
 
 
 class TestSetup:
     async def test_declares_durable_queue(self):
-        consumer, channel, _, _ = _make_consumer([])
-        await consumer.consume("positions", _noop_handler, stop=asyncio.Event())
+        consumer, channel, _, _, stop = _make_consumer([])
+        await consumer.consume("positions", _noop_handler, stop=stop)
         assert channel.declared == [("positions", True)]
 
     async def test_sets_prefetch_count(self):
-        consumer, channel, _, _ = _make_consumer([])
-        await consumer.consume("positions", _noop_handler, stop=asyncio.Event())
+        consumer, channel, _, _, stop = _make_consumer([])
+        await consumer.consume("positions", _noop_handler, stop=stop)
         assert channel.qos_prefetch == 1
 
-    async def test_iterator_uses_bounded_timeout(self):
-        """The iterator must not block forever — stop is checked per iteration."""
-        consumer, _, queue, _ = _make_consumer([])
-        await consumer.consume("positions", _noop_handler, stop=asyncio.Event())
-        assert queue.iterator_kwargs.get("timeout") == 1.0
-
     async def test_closes_channel_and_connection(self):
-        consumer, channel, _, connection = _make_consumer([])
-        await consumer.consume("positions", _noop_handler, stop=asyncio.Event())
+        consumer, channel, _, connection, stop = _make_consumer([])
+        await consumer.consume("positions", _noop_handler, stop=stop)
         assert channel.closed
         assert connection.closed
 
@@ -134,42 +131,39 @@ class TestSetup:
 class TestHandling:
     async def test_handler_called_with_dict_body(self):
         msg = _FakeMessage(json.dumps({"vehicle_id": "veh-1"}).encode())
-        consumer, _, _, _ = _make_consumer([msg])
+        consumer, _, _, _, stop = _make_consumer([msg])
         received: list[dict] = []
 
         async def handler(body: dict) -> None:
             received.append(body)
 
-        await consumer.consume("positions", handler, stop=asyncio.Event())
+        await consumer.consume("positions", handler, stop=stop)
 
         assert received == [{"vehicle_id": "veh-1"}]
 
     async def test_ack_on_success(self):
         msg = _FakeMessage(json.dumps({"x": 1}).encode())
-        consumer, _, _, _ = _make_consumer([msg])
-        await consumer.consume("positions", _noop_handler, stop=asyncio.Event())
+        consumer, _, _, _, stop = _make_consumer([msg])
+        await consumer.consume("positions", _noop_handler, stop=stop)
         assert msg.acked is True
         assert msg.rejected == []
 
     async def test_nack_with_requeue_on_handler_exception(self):
         msg = _FakeMessage(json.dumps({"x": 1}).encode())
-        consumer, _, _, _ = _make_consumer([msg])
+        consumer, _, _, _, stop = _make_consumer([msg])
 
         async def bad_handler(_body: dict) -> None:
             raise RuntimeError("boom")
 
-        # Suppress the logged traceback during the test.
-        await consumer.consume("positions", bad_handler, stop=asyncio.Event())
+        await consumer.consume("positions", bad_handler, stop=stop)
 
         assert msg.acked is False
-        assert msg.rejected == [True]  # requeue=True
+        assert msg.rejected == [True]
 
     async def test_handler_exception_does_not_stop_loop(self):
-        """A handler failure on one message must not abort consumption of
-        subsequent messages in the same batch."""
         m1 = _FakeMessage(json.dumps({"n": 1}).encode())
         m2 = _FakeMessage(json.dumps({"n": 2}).encode())
-        consumer, _, _, _ = _make_consumer([m1, m2])
+        consumer, _, _, _, stop = _make_consumer([m1, m2])
         seen: list[int] = []
 
         async def handler(body: dict) -> None:
@@ -177,7 +171,7 @@ class TestHandling:
             if body["n"] == 1:
                 raise RuntimeError("boom on 1")
 
-        await consumer.consume("positions", handler, stop=asyncio.Event())
+        await consumer.consume("positions", handler, stop=stop)
 
         assert seen == [1, 2]
         assert m1.rejected == [True]
@@ -185,42 +179,39 @@ class TestHandling:
 
 
 class TestStopBehaviour:
-    async def test_stop_before_first_message_requeues_and_breaks(self):
-        """If stop is already set when the consumer picks up a message,
-        the message must be requeued (not ACKed) and the loop must exit."""
+    async def test_stop_before_consume_processes_nothing(self):
+        """If ``stop`` is already set when ``consume`` is called, the loop
+        body never runs — the message stays in the queue, unACKed."""
         msg = _FakeMessage(json.dumps({"x": 1}).encode())
-        consumer, _, _, _ = _make_consumer([msg])
-        stop = asyncio.Event()
-        stop.set()
+        consumer, _, queue, _, _auto_stop = _make_consumer([msg])
+        caller_stop = asyncio.Event()
+        caller_stop.set()
 
-        await consumer.consume("positions", _noop_handler, stop=stop)
+        await consumer.consume("positions", _noop_handler, stop=caller_stop)
 
         assert msg.acked is False
-        assert msg.rejected == [True]
+        assert msg.rejected == []
+        assert queue.message_count == 1  # still in the queue
 
-    async def test_stop_during_batch_exits_after_requeue(self):
-        """Messages processed before stop are ACKed; the first message seen
-        after stop is requeued and the loop exits (later messages untouched)."""
+    async def test_stop_during_batch_exits_before_next_get(self):
+        """Handler sets ``stop`` after the first message; the loop checks
+        ``stop`` before the next ``get()`` and exits — later messages remain
+        in the queue, unprocessed."""
         m1 = _FakeMessage(json.dumps({"n": 1}).encode())
         m2 = _FakeMessage(json.dumps({"n": 2}).encode())
         m3 = _FakeMessage(json.dumps({"n": 3}).encode())
-        consumer, _, _, _ = _make_consumer([m1, m2, m3])
-        stop = asyncio.Event()
+        consumer, _, queue, _, _auto_stop = _make_consumer([m1, m2, m3])
+        caller_stop = asyncio.Event()
 
         async def handler(body: dict) -> None:
             if body["n"] == 1:
-                stop.set()  # ask for shutdown after the first message
+                caller_stop.set()
 
-        await consumer.consume("positions", handler, stop=stop)
+        await consumer.consume("positions", handler, stop=caller_stop)
 
-        # m1 was processed and ACKed, m2 was seen with stop set -> requeued,
-        # m3 was never touched.
         assert m1.acked is True
         assert m2.acked is False
-        assert m2.rejected == [True]
+        assert m2.rejected == []
         assert m3.acked is False
         assert m3.rejected == []
-
-
-async def _noop_handler(_body: dict) -> None:
-    return None
+        assert queue.message_count == 2  # m2, m3 remain
