@@ -149,7 +149,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
   - Tests: update `test_gps_mqtt_subscriber.py` to assert `producer.publish` is called with the right message; assert `AsyncSessionLocal` is not imported/used.
   - **Commit:** `refactor(backend): enqueue GPS positions instead of writing synchronously`
 
-- [ ] **Task 2.2: GPS worker skeleton.**
+- [x] **Task 2.2: GPS worker skeleton.**
   - File: `backend/app/workers/gps_worker.py`.
   - `async def run()` — opens a DB session, consumes `"positions"`, deserializes `PositionMessage`, calls `process_gps_update(db, msg.position)`, commits.
   - CLI entry: `python -m app.workers.gps_worker`.
