@@ -167,7 +167,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     loop = asyncio.get_running_loop()
 
     mqtt_client = MQTTClient()
-    gps_subscriber = GPSMQTTSubscriber(mqtt_client, loop)
+    gps_subscriber = GPSMQTTSubscriber(mqtt_client, loop, producer=queue_producer)
     occupancy_subscriber = OccupancyMQTTSubscriber(mqtt_client, loop)
 
     mqtt_client.connect()

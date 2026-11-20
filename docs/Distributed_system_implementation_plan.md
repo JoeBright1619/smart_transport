@@ -125,7 +125,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
   - Tests: consume calls handler; handler exception triggers NACK; cancellation exits the loop cleanly.
   - **Commit:** `backend: implement RabbitMQ consumer`
 
-- [ ] **Task 1.5: Integration test for the full queue layer.**
+- [x] **Task 1.5: Integration test for the full queue layer.**
   - Test file: `backend/tests/test_queue_integration.py`, marked `@pytest.mark.integration`.
   - Publish 10 messages, consume 10, assert all received intact and ACKed.
   - Requires RabbitMQ running (`docker compose up -d rabbitmq`).
@@ -141,7 +141,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
 
 ### Tasks
 
-- [ ] **Task 2.1: Subscriber enqueues instead of writing.**
+- [x] **Task 2.1: Subscriber enqueues instead of writing.**
   - Modify `backend/app/services/gps_mqtt_subscriber.py`.
   - `_process_position` changes from `async with AsyncSessionLocal() as db: await process_gps_update(db, position)` to `await producer.publish("positions", PositionMessage(position=position, correlation_id=..., enqueued_at=...))`.
   - Remove `AsyncSessionLocal` import and usage — the subscriber no longer touches the DB.
