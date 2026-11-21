@@ -164,7 +164,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
   - Tests: handler fails → message requeued; after 3 failures → message dropped (or DLQ, when Phase 4 lands).
   - **Commit:** `backend: add retry policy to GPS worker`
 
-- [ ] **Task 2.4: Wire the worker into Docker Compose.**
+- [x] **Task 2.4: Wire the worker into Docker Compose.**
   - File: `backend/Dockerfile.worker` — a `worker` target that runs `python -m app.workers.gps_worker` based on a `WORKER_TYPE` env var. Or simpler: a separate `backend/gps_worker_main.py` entrypoint and a dedicated service.
   - Compose service `gps-worker`: same env as `backend`, depends on `db` and `rabbitmq`.
   - Tests: manual — `docker compose up -d gps-worker`, check logs show `Worker started, consuming from positions`.

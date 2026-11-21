@@ -36,8 +36,14 @@ class QueueConsumer(Protocol):
         until ``stop`` is set.
 
         Implementations must:
-        - Use a bounded prefetch (``prefetch_count=1`` in the aio-pika impl)
-          so a single slow handler cannot unboundedly buffer messages.
+        - Pull one message at a time (``queue.get(timeout=...)`` in the
+          aio-pika impl), so a worker never holds more than one in-flight
+          message. This is the pull model (``basic.get``): RabbitMQ's
+          ``list_consumers`` will not show a consumer and
+          ``list_queues.consumers`` reads 0 — that is expected, not an
+          error. The push model (``basic.consume`` + ``prefetch_count``)
+          is the alternative if broker-dispatched fair delivery across
+          many workers becomes necessary.
         - ACK on handler success. On handler exception, apply the retry
           policy: re-publish with an incremented ``x-retry-count`` header
           and ACK the original, up to ``max_retries``; beyond that, drop
