@@ -170,7 +170,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
   - Tests: manual — `docker compose up -d gps-worker`, check logs show `Worker started, consuming from positions`.
   - **Commit:** `infra: add gps-worker to docker compose`
 
-- [ ] **Task 2.5: Graceful shutdown verification.**
+- [x] **Task 2.5: Graceful shutdown verification.**
   - Kill the worker while it's processing a message (`docker compose kill gps-worker`).
   - Restart it. Verify the in-flight message was either completed or requeued (not lost).
   - Document behavior in the commit message (not a separate task — this is a verification step).

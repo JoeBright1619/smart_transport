@@ -10,6 +10,7 @@ Follows the split established in the rest of the suite:
 
 from __future__ import annotations
 
+import aio_pika
 import asyncio
 from datetime import datetime, timezone
 from unittest.mock import patch
@@ -265,3 +266,75 @@ class TestRun:
         assert fake_consumer.closed
         await db.refresh(vehicle)
         assert vehicle.speed == 55
+
+
+class _RaisingConsumer:
+    """Consumer whose ``consume`` raises ``AMQPConnectionError`` the first
+    ``n`` times, then returns cleanly (simulating "stop was set")."""
+
+    def __init__(self, raise_times: int) -> None:
+        self._remaining = raise_times
+        self.calls = 0
+        self.closed = False
+
+    async def consume(self, queue_name, handler, *, stop):
+        self.calls += 1
+        if self._remaining > 0:
+            self._remaining -= 1
+            raise aio_pika.exceptions.AMQPConnectionError("broker down")
+        # simulate clean exit
+        stop.set()
+
+    async def close(self):
+        self.closed = True
+
+
+class TestStartupRetry:
+    async def test_run_retries_on_connection_error(self, monkeypatch):
+        """``run`` retries ``consume`` after an AMQPConnectionError and
+        eventually exits cleanly once the consumer stops raising."""
+
+        from app.workers import gps_worker
+
+        # Avoid the 5s sleep between retries.
+        monkeypatch.setattr(gps_worker.settings, "WORKER_STARTUP_RETRY_SECONDS", 0)
+
+        fake = _RaisingConsumer(raise_times=2)
+        monkeypatch.setattr(gps_worker, "RabbitMQConsumer", lambda: fake)
+
+        await gps_worker.run()
+
+        assert fake.calls == 3  # 2 raises + 1 clean exit
+        assert fake.closed
+
+    async def test_run_does_not_consume_when_stop_already_set(self, monkeypatch):
+        """If ``stop`` is already set when ``run`` is called, the loop body
+        never executes - ``consume`` is not called at all (not even once)."""
+        import aio_pika
+
+        from app.workers import gps_worker
+
+        monkeypatch.setattr(gps_worker.settings, "WORKER_STARTUP_RETRY_SECONDS", 0)
+
+        class _AlwaysRaises:
+            def __init__(self):
+                self.calls = 0
+                self.closed = False
+
+            async def consume(self, queue_name, handler, *, stop):
+                self.calls += 1
+                raise aio_pika.exceptions.AMQPConnectionError("broker down")
+
+            async def close(self):
+                self.closed = True
+
+        fake = _AlwaysRaises()
+        monkeypatch.setattr(gps_worker, "RabbitMQConsumer", lambda: fake)
+
+        stop = asyncio.Event()
+        stop.set()
+
+        await gps_worker.run(stop=stop)
+
+        assert fake.calls == 0  # loop body never runs when stop is already set
+        assert fake.closed

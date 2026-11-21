@@ -46,6 +46,10 @@ class Settings(BaseSettings):
     # Queue worker retry policy (Phase 2.3)
     WORKER_MAX_RETRIES: int = 3
 
+    # Seconds to wait between worker startup retries when the broker is
+    # unreachable (see app.workers.gps_worker.run).
+    WORKER_STARTUP_RETRY_SECONDS: int = 5
+
     # Dev-only bootstrap service token. Prefer real rows in `service_tokens`.
     # If set, this token is accepted and maps to GPS_SERVICE_TENANT_ID.
     GPS_SERVICE_TOKEN: str = ""

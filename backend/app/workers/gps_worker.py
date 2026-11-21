@@ -18,10 +18,12 @@ in-flight message and exits within ~1s (its ``get(timeout=1.0)`` cycle).
 
 from __future__ import annotations
 
+import aio_pika
 import asyncio
 import logging
 import signal
 
+from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.queue.messages import PositionMessage
 from app.queue.rabbitmq import RabbitMQConsumer
@@ -80,8 +82,10 @@ def _install_signal_handlers(stop: asyncio.Event) -> None:
 async def run(stop: asyncio.Event | None = None) -> None:
     """Run the worker loop until ``stop`` is set (or SIGTERM/SIGINT).
 
-    ``stop`` is injectable for tests; production passes ``None`` and this
-    function creates its own event and installs signal handlers.
+    If the broker is not yet reachable at startup, retries every
+    ``WORKER_STARTUP_RETRY_SECONDS`` instead of crash-looping under
+    ``restart: unless-stopped``. Once connected, ``aio_pika.connect_robust``
+    handles mid-run reconnects; this loop only covers the cold-start case.
     """
     if stop is None:
         stop = asyncio.Event()
@@ -90,7 +94,29 @@ async def run(stop: asyncio.Event | None = None) -> None:
     consumer = RabbitMQConsumer()
     logger.info("GPS worker starting; consuming from %s", POSITIONS_QUEUE)
     try:
-        await consumer.consume(POSITIONS_QUEUE, _handle, stop=stop)
+        while not stop.is_set():
+            try:
+                await consumer.consume(POSITIONS_QUEUE, _handle, stop=stop)
+                break  # clean exit (stop was set)
+            except (
+                aio_pika.exceptions.AMQPConnectionError,
+                aio_pika.exceptions.AMQPChannelError,
+            ) as exc:
+                if stop.is_set():
+                    break
+                logger.warning(
+                    "Broker unavailable (%r); retrying in %ds",
+                    exc,
+                    settings.WORKER_STARTUP_RETRY_SECONDS,
+                )
+                try:
+                    await asyncio.wait_for(
+                        stop.wait(), timeout=settings.WORKER_STARTUP_RETRY_SECONDS
+                    )
+                except asyncio.TimeoutError:
+                    continue
+                # stop was set during the wait
+                break
     finally:
         await consumer.close()
         logger.info("GPS worker stopped")

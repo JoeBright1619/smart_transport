@@ -490,3 +490,106 @@ operational signal is intact. Cosmetic mismatch only.
 
 - Restart caveats remain: route-position and tracking state includes per-process in-memory caches and state, so a restart can discard transient state. Startup reconciliation handles orphaned trips, but does not make the transient state durable.
 - `completed_loops` is maintained by the backend's `route_tracking_service._handle_loop_complete` when it observes a route wrap from position-derived tracking. `gps_service`'s `SimulationEngine` has no completed-loop counter.
+
+## 14. Distributed Systems Behavior
+
+This section documents the asynchronous processing layer added in Phases 0–7
+of the Distributed Systems Implementation Plan: RabbitMQ as a durable buffer
+between MQTT ingestion and database writes, retry with a DLQ, and the
+eventual-consistency model that results.
+
+### 14.1 The async pipeline
+
+Before this layer, every GPS position was processed synchronously inside the
+MQTT callback: parse → validate → 3–5 DB round-trips → commit. A slow or
+stalled database blocked the MQTT consumer, and at QoS 1 the broker's buffer
+grew until events dropped.
+
+After this layer, the flow is:
+
+gps_service ──MQTT──▶ backend subscriber ──publish──▶ RabbitMQ "positions"
+│
+▼
+gps-worker (pull)
+│
+▼
+PostgreSQL
+
+
+The subscriber validates and publishes in microseconds; the worker does the
+DB writes. The two run in separate processes and scale independently.
+
+### 14.2 Pull model, not push
+
+The worker consumes with `queue.get(timeout=1.0)` in a loop — the **pull
+model** (`basic.get`), not the **push model** (`basic.consume`). Observable
+consequences:
+
+| Command | Result | Why |
+|---|---|---|
+| `rabbitmqctl list_queues` | `consumers=0` for `positions` | `basic.get` is not a consumer subscription |
+| `rabbitmqctl list_consumers` | empty | same |
+| `rabbitmqctl list_connections` | worker connection visible (`user=spt`, `state=running`) | the AMQP connection *is* there |
+
+This is expected, not a fault. The pull model is one-message-at-a-time by
+construction, which satisfies the "don't flood one worker" intent of
+`prefetch_count=1` without a broker-dispatched consumer. The push model
+would make the consumer visible and give fair dispatch across many workers;
+it is not required at current scale and is a candidate Phase 5 refinement.
+
+### 14.3 Shutdown behavior
+
+| Signal | Command | In-flight message | Queue depth after |
+|---|---|---|---|
+| SIGTERM | `docker compose stop gps-worker` | **Completes** (handler finishes, ACK sent), then the consumer's loop exits on `stop.is_set()` | 0 (drained) |
+| SIGKILL | `docker compose kill gps-worker` | **UnACKed** — the broker redelivers it to the next consumer | the in-flight message is requeued |
+
+`docker compose kill` is an at-least-once redelivery test, not a
+graceful-shutdown test. The graceful path is `docker compose stop`.
+
+### 14.4 Duplicate delivery is possible
+
+At-least-once delivery means a message can be processed more than once:
+
+1. **Retry re-publish + ACK** (Task 2.3): on handler failure, the consumer
+   re-publishes with an incremented `x-retry-count` header and then ACKs the
+   original. If the ACK fails after a successful publish (e.g. connection
+   drops mid-ACK), the original is redelivered *and* the re-published copy
+   exists — two deliveries.
+2. **SIGKILL mid-handler**: if the handler committed the DB transaction but
+   the ACK had not been sent when the process died, the broker redelivers on
+   restart and the handler runs again.
+
+For **positions**, a duplicate `telemetry` row is therefore possible — the
+insert is not idempotent. For **occupancy** (Phase 3), `occupancy_service.record`
+uses `ON CONFLICT (idempotency_key) DO NOTHING`, so retries are safe. The
+position path will be addressed in Phase 5 (exactly-once verification); the
+candidate fix is a unique constraint on `telemetry (vehicle_id, timestamp)`
+with conflict-skip on insert.
+
+### 14.5 Retry and dead-letter routing
+
+Each queue carries an `x-retry-count` header. On handler failure the consumer:
+
+- `x-retry-count < WORKER_MAX_RETRIES` (default 3): re-publish with the
+  header incremented, then ACK the original. Publish-before-ACK preserves
+  at-least-once delivery if the re-publish fails.
+- `x-retry-count >= WORKER_MAX_RETRIES`: drop (`reject(requeue=False)`).
+  Phase 4 replaces the drop with a publish to `{queue_name}.dlq` with an
+  envelope `{original, error, attempts}`.
+
+### 14.6 Startup retry
+
+`gps_worker.run()` retries every `WORKER_STARTUP_RETRY_SECONDS` (default 5s)
+if RabbitMQ is unreachable at startup, rather than crash-looping under
+`restart: unless-stopped`. Visible in the logs as
+`Broker unavailable (...); retrying in 5s` followed by
+`RabbitMQ consumer started`.
+
+### 14.7 Eventual consistency
+
+The read API (`GET /vehicles/{id}`, the WebSocket broadcast) reflects the
+most recently **written** position, not the most recently **received**. The
+typical lag between MQTT receipt and DB write is < 100ms; under load it can
+spike. The frontend's 5s WebSocket broadcast interval already tolerates
+this — no client code change was needed.
