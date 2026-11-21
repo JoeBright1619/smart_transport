@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     # environment: RABBITMQ_URL=amqp://spt:spt@rabbitmq:5672/.
     RABBITMQ_URL: str = "amqp://spt:spt@localhost:5672/"
 
+    # Queue worker retry policy (Phase 2.3)
+    WORKER_MAX_RETRIES: int = 3
+
     # Dev-only bootstrap service token. Prefer real rows in `service_tokens`.
     # If set, this token is accepted and maps to GPS_SERVICE_TENANT_ID.
     GPS_SERVICE_TOKEN: str = ""

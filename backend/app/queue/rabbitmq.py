@@ -161,10 +161,14 @@ class RabbitMQConsumer:
         *,
         connect_factory: ConnectFactory | None = None,
         prefetch_count: int = 1,
+        max_retries: int | None = None,
     ) -> None:
         self._url = url or settings.RABBITMQ_URL
         self._connect_factory = connect_factory or self._default_connect
         self._prefetch_count = prefetch_count
+        self._max_retries = (
+            max_retries if max_retries is not None else settings.WORKER_MAX_RETRIES
+        )
         self._connection: Any = None
         self._channel: Any = None
 
@@ -180,7 +184,13 @@ class RabbitMQConsumer:
     ) -> None:
         """Consume ``queue_name`` until ``stop`` is set.
 
-        ACK on handler success, NACK-with-requeue on handler exception.
+        ACK on handler success. On handler exception, retry per the
+        ``x-retry-count`` header up to ``max_retries``: re-publish the
+        message with an incremented header and ACK the original. Once
+        ``x-retry-count`` reaches ``max_retries``, the message is dropped
+        (``reject(requeue=False)``) — Phase 4 will route it to a DLQ
+        instead.
+
         Polls ``queue.get(timeout=1.0)`` so ``stop`` is checked at least
         once per second even when the queue is idle. Messages in flight when
         ``stop`` is set are requeued for the next consumer.
@@ -191,9 +201,10 @@ class RabbitMQConsumer:
 
         queue = await self._channel.declare_queue(queue_name, durable=True)
         logger.info(
-            "RabbitMQ consumer started: queue=%s prefetch=%d",
+            "RabbitMQ consumer started: queue=%s prefetch=%d max_retries=%d",
             queue_name,
             self._prefetch_count,
+            self._max_retries,
         )
 
         try:
@@ -206,12 +217,8 @@ class RabbitMQConsumer:
                 try:
                     body = json.loads(message.body)
                     await handler(body)
-                except Exception:
-                    logger.exception(
-                        "Handler raised on %s; NACK (requeue=True)",
-                        queue_name,
-                    )
-                    await message.reject(requeue=True)
+                except Exception as exc:
+                    await self._handle_failure(message, queue_name, exc)
                 else:
                     await message.ack()
         finally:
@@ -222,6 +229,56 @@ class RabbitMQConsumer:
             self._channel = None
             self._connection = None
             logger.info("RabbitMQ consumer stopped: queue=%s", queue_name)
+
+    async def _handle_failure(
+        self,
+        message: Any,
+        queue_name: str,
+        exc: Exception,
+    ) -> None:
+        """Apply the retry policy to a message whose handler raised.
+
+        - ``x-retry-count`` < ``max_retries``: re-publish the message with
+          the header incremented, then ACK the original. Publish-before-ACK
+          preserves at-least-once delivery if the re-publish fails.
+        - ``x-retry-count`` >= ``max_retries``: drop the message
+          (``reject(requeue=False)``). Phase 4 will publish to
+          ``{queue_name}.dlq`` instead of dropping.
+        """
+        headers = dict(message.headers or {})
+        retry_count = int(headers.get("x-retry-count", 0))
+
+        if retry_count >= self._max_retries:
+            logger.error(
+                "Message on %s exceeded max retries (%d); dropping. error=%r",
+                queue_name,
+                self._max_retries,
+                exc,
+            )
+            # Phase 4: publish to f"{queue_name}.dlq" then ack() instead.
+            await message.reject(requeue=False)
+            return
+
+        next_count = retry_count + 1
+        logger.warning(
+            "Handler failed on %s (attempt %d/%d); re-publishing with "
+            "x-retry-count=%d. error=%r",
+            queue_name,
+            next_count,
+            self._max_retries,
+            next_count,
+            exc,
+        )
+        retry_message = aio_pika.Message(
+            body=message.body,
+            headers={**headers, "x-retry-count": next_count},
+            delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
+            content_type="application/json",
+        )
+        await self._channel.default_exchange.publish(
+            retry_message, routing_key=queue_name
+        )
+        await message.ack()
 
     async def close(self) -> None:
         """Close the channel and connection if open. Idempotent."""

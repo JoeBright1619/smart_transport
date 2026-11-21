@@ -4,8 +4,10 @@ The fakes model the aio_pika shapes we touch:
 - connection.channel() -> channel
 - channel.set_qos(prefetch_count=...) (awaited, returns None)
 - channel.declare_queue(name, durable=True) -> queue
+- channel.default_exchange.publish(message, routing_key=...) (captured)
 - queue.get(timeout=...) -> message, or raises aio_pika.exceptions.QueueEmpty
-- message.body (bytes), message.ack(), message.reject(requeue=...)
+- message.body (bytes), message.headers (dict), message.ack(),
+  message.reject(requeue=...)
 
 The fake queue signals "exhausted" by setting a stop event, so unit tests
 terminate. A real queue blocks forever (until timeout) when empty; the
@@ -24,8 +26,9 @@ from app.queue.rabbitmq import RabbitMQConsumer
 
 
 class _FakeMessage:
-    def __init__(self, body: bytes) -> None:
+    def __init__(self, body: bytes, headers: dict | None = None) -> None:
         self.body = body
+        self.headers = headers or {}
         self.acked = False
         self.rejected: list[bool] = []
 
@@ -34,6 +37,25 @@ class _FakeMessage:
 
     async def reject(self, requeue: bool) -> None:
         self.rejected.append(requeue)
+
+
+class _FakeExchange:
+    """Captures ``default_exchange.publish`` calls."""
+
+    def __init__(self) -> None:
+        self.published: list[dict] = []
+        self.raise_on_publish: Exception | None = None
+
+    async def publish(self, message, routing_key: str, **kwargs) -> None:
+        if self.raise_on_publish is not None:
+            raise self.raise_on_publish
+        self.published.append(
+            {
+                "body": message.body,
+                "headers": dict(message.headers or {}),
+                "routing_key": routing_key,
+            }
+        )
 
 
 class _FakeQueue:
@@ -67,6 +89,7 @@ class _FakeChannel:
         self.qos_prefetch: int | None = None
         self.declared: list[tuple[str, bool]] = []
         self.closed = False
+        self.default_exchange = _FakeExchange()
 
     async def set_qos(self, prefetch_count: int) -> None:
         self.qos_prefetch = prefetch_count
@@ -93,6 +116,8 @@ class _FakeConnection:
 
 def _make_consumer(
     messages: list[_FakeMessage],
+    *,
+    max_retries: int = 3,
 ) -> tuple[RabbitMQConsumer, _FakeChannel, _FakeQueue, _FakeConnection, asyncio.Event]:
     stop = asyncio.Event()
     queue = _FakeQueue(messages, stop_event=stop)
@@ -102,7 +127,11 @@ def _make_consumer(
     async def factory() -> _FakeConnection:
         return connection
 
-    consumer = RabbitMQConsumer("amqp://test", connect_factory=factory)
+    consumer = RabbitMQConsumer(
+        "amqp://test",
+        connect_factory=factory,
+        max_retries=max_retries,
+    )
     return consumer, channel, queue, connection, stop
 
 
@@ -148,19 +177,9 @@ class TestHandling:
         assert msg.acked is True
         assert msg.rejected == []
 
-    async def test_nack_with_requeue_on_handler_exception(self):
-        msg = _FakeMessage(json.dumps({"x": 1}).encode())
-        consumer, _, _, _, stop = _make_consumer([msg])
-
-        async def bad_handler(_body: dict) -> None:
-            raise RuntimeError("boom")
-
-        await consumer.consume("positions", bad_handler, stop=stop)
-
-        assert msg.acked is False
-        assert msg.rejected == [True]
-
     async def test_handler_exception_does_not_stop_loop(self):
+        """A handler failure on one message must not abort consumption of
+        subsequent messages in the same batch."""
         m1 = _FakeMessage(json.dumps({"n": 1}).encode())
         m2 = _FakeMessage(json.dumps({"n": 2}).encode())
         consumer, _, _, _, stop = _make_consumer([m1, m2])
@@ -174,8 +193,123 @@ class TestHandling:
         await consumer.consume("positions", handler, stop=stop)
 
         assert seen == [1, 2]
-        assert m1.rejected == [True]
+        # First message failed -> re-published + ACKed original.
+        assert m1.acked is True
+        assert m1.rejected == []
+        # Second message succeeded.
         assert m2.acked is True
+
+
+class TestRetryPolicy:
+    async def test_first_failure_republishes_with_incremented_header(self):
+        """First handler failure: re-publish with x-retry-count=1, ACK
+        the original (not reject)."""
+        msg = _FakeMessage(json.dumps({"x": 1}).encode())
+        consumer, channel, _, _, stop = _make_consumer([msg], max_retries=3)
+
+        async def bad_handler(_body: dict) -> None:
+            raise RuntimeError("boom")
+
+        await consumer.consume("positions", bad_handler, stop=stop)
+
+        assert msg.acked is True
+        assert msg.rejected == []
+        assert len(channel.default_exchange.published) == 1
+        published = channel.default_exchange.published[0]
+        assert published["routing_key"] == "positions"
+        assert published["body"] == msg.body
+        assert published["headers"]["x-retry-count"] == 1
+
+    async def test_second_failure_increments_again(self):
+        """A message already carrying x-retry-count=1 gets re-published
+        with x-retry-count=2 on the next failure."""
+        msg = _FakeMessage(
+            json.dumps({"x": 1}).encode(),
+            headers={"x-retry-count": 1},
+        )
+        consumer, channel, _, _, stop = _make_consumer([msg], max_retries=3)
+
+        async def bad_handler(_body: dict) -> None:
+            raise RuntimeError("boom")
+
+        await consumer.consume("positions", bad_handler, stop=stop)
+
+        assert msg.acked is True
+        assert msg.rejected == []
+        assert channel.default_exchange.published[0]["headers"]["x-retry-count"] == 2
+
+    async def test_max_retries_exceeded_drops_with_reject(self):
+        """At x-retry-count == max_retries, the message is dropped
+        (reject(requeue=False)) with no re-publish."""
+        msg = _FakeMessage(
+            json.dumps({"x": 1}).encode(),
+            headers={"x-retry-count": 3},
+        )
+        consumer, channel, _, _, stop = _make_consumer([msg], max_retries=3)
+
+        async def bad_handler(_body: dict) -> None:
+            raise RuntimeError("boom")
+
+        await consumer.consume("positions", bad_handler, stop=stop)
+
+        assert msg.acked is False
+        assert msg.rejected == [False]  # requeue=False => drop
+        assert channel.default_exchange.published == []
+
+    async def test_max_retries_custom_value(self):
+        """A custom max_retries is honored — the same header value that
+        drops at max_retries=3 re-publishes at max_retries=5."""
+        msg = _FakeMessage(
+            json.dumps({"x": 1}).encode(),
+            headers={"x-retry-count": 3},
+        )
+        consumer, channel, _, _, stop = _make_consumer([msg], max_retries=5)
+
+        async def bad_handler(_body: dict) -> None:
+            raise RuntimeError("boom")
+
+        await consumer.consume("positions", bad_handler, stop=stop)
+
+        assert msg.acked is True
+        assert msg.rejected == []
+        assert channel.default_exchange.published[0]["headers"]["x-retry-count"] == 4
+
+    async def test_republish_failure_does_not_ack(self):
+        """If the re-publish raises, the original is NOT ACKed — the
+        broker redelivers it on the next connection (at-least-once)."""
+        msg = _FakeMessage(json.dumps({"x": 1}).encode())
+        consumer, channel, _, _, stop = _make_consumer([msg], max_retries=3)
+        channel.default_exchange.raise_on_publish = RuntimeError("publish failed")
+
+        async def bad_handler(_body: dict) -> None:
+            raise RuntimeError("boom")
+
+        try:
+            await consumer.consume("positions", bad_handler, stop=stop)
+        except RuntimeError as exc:
+            assert "publish failed" in str(exc)
+        else:
+            raise AssertionError("consume should have propagated the publish failure")
+
+        assert msg.acked is False  # NOT acked -> broker will redeliver
+        assert msg.rejected == []  # NOT rejected either
+
+    async def test_existing_headers_preserved_on_republish(self):
+        """Non-retry headers (e.g. tracing metadata) survive the round-trip."""
+        msg = _FakeMessage(
+            json.dumps({"x": 1}).encode(),
+            headers={"x-retry-count": 0, "x-trace-id": "abc-123"},
+        )
+        consumer, channel, _, _, stop = _make_consumer([msg], max_retries=3)
+
+        async def bad_handler(_body: dict) -> None:
+            raise RuntimeError("boom")
+
+        await consumer.consume("positions", bad_handler, stop=stop)
+
+        published_headers = channel.default_exchange.published[0]["headers"]
+        assert published_headers["x-retry-count"] == 1
+        assert published_headers["x-trace-id"] == "abc-123"
 
 
 class TestStopBehaviour:

@@ -157,7 +157,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
   - Tests: worker handler processes one message and commits; handler exception triggers NACK (not commit).
   - **Commit:** `backend: add GPS position worker`
 
-- [ ] **Task 2.3: Retry policy for GPS worker.**
+- [x] **Task 2.3: Retry policy for GPS worker.**
   - On handler exception, NACK with `requeue=True` up to `WORKER_MAX_RETRIES` (default 3).
   - After max retries, route to DLQ (see Phase 4 — for now, log and drop so this task ships standalone).
   - Config: `WORKER_MAX_RETRIES: int = 3`.

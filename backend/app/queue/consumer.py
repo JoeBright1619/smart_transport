@@ -38,9 +38,14 @@ class QueueConsumer(Protocol):
         Implementations must:
         - Use a bounded prefetch (``prefetch_count=1`` in the aio-pika impl)
           so a single slow handler cannot unboundedly buffer messages.
-        - ACK on handler success, NACK on handler exception. Retry/DLQ policy
-          lives above this layer (Phase 2/3 workers), not inside the consumer.
+        - ACK on handler success. On handler exception, apply the retry
+          policy: re-publish with an incremented ``x-retry-count`` header
+          and ACK the original, up to ``max_retries``; beyond that, drop
+          (or route to a DLQ, once Phase 4 lands). Retry policy lives in
+          the consumer because the retry count must travel with the
+          message via headers, which only the consumer can see.
         - Finish the in-flight message before exiting when ``stop`` is set.
-          The handler's ACK/NACK must be sent before ``consume`` returns.
+          The handler's ACK/NACK/re-publish must complete before
+          ``consume`` returns.
         """
         ...
