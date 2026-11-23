@@ -18,16 +18,16 @@ in-flight message and exits within ~1s (its ``get(timeout=1.0)`` cycle).
 
 from __future__ import annotations
 
-import aio_pika
 import asyncio
 import logging
 import signal
 
-from app.core.config import settings
+
 from app.core.database import AsyncSessionLocal
 from app.queue.messages import PositionMessage
-from app.queue.rabbitmq import RabbitMQConsumer
 from app.services.gps_handler import process_gps_update
+from app.workers._runner import run_worker
+from app.queue.rabbitmq import RabbitMQConsumer
 
 logger = logging.getLogger(__name__)
 
@@ -79,47 +79,26 @@ def _install_signal_handlers(stop: asyncio.Event) -> None:
             pass
 
 
-async def run(stop: asyncio.Event | None = None) -> None:
-    """Run the worker loop until ``stop`` is set (or SIGTERM/SIGINT).
+async def run(
+    stop: asyncio.Event | None = None,
+    *,
+    consumer: RabbitMQConsumer | None = None,
+) -> None:
+    """Run the GPS worker until ``stop`` is set (or SIGTERM/SIGINT).
 
-    If the broker is not yet reachable at startup, retries every
-    ``WORKER_STARTUP_RETRY_SECONDS`` instead of crash-looping under
-    ``restart: unless-stopped``. Once connected, ``aio_pika.connect_robust``
-    handles mid-run reconnects; this loop only covers the cold-start case.
+    ``consumer`` is injectable for tests; production passes ``None`` and
+    ``run_worker`` constructs a ``RabbitMQConsumer``.
     """
     if stop is None:
         stop = asyncio.Event()
         _install_signal_handlers(stop)
-
-    consumer = RabbitMQConsumer()
-    logger.info("GPS worker starting; consuming from %s", POSITIONS_QUEUE)
-    try:
-        while not stop.is_set():
-            try:
-                await consumer.consume(POSITIONS_QUEUE, _handle, stop=stop)
-                break  # clean exit (stop was set)
-            except (
-                aio_pika.exceptions.AMQPConnectionError,
-                aio_pika.exceptions.AMQPChannelError,
-            ) as exc:
-                if stop.is_set():
-                    break
-                logger.warning(
-                    "Broker unavailable (%r); retrying in %ds",
-                    exc,
-                    settings.WORKER_STARTUP_RETRY_SECONDS,
-                )
-                try:
-                    await asyncio.wait_for(
-                        stop.wait(), timeout=settings.WORKER_STARTUP_RETRY_SECONDS
-                    )
-                except asyncio.TimeoutError:
-                    continue
-                # stop was set during the wait
-                break
-    finally:
-        await consumer.close()
-        logger.info("GPS worker stopped")
+    await run_worker(
+        worker_name="GPS worker",
+        queue_name=POSITIONS_QUEUE,
+        handler=_handle,
+        consumer=consumer,
+        stop=stop,
+    )
 
 
 def main() -> None:
