@@ -201,3 +201,37 @@ class TestRun:
 
         assert fake.calls == 3
         assert fake.closed
+
+    async def test_handle_is_idempotent_under_retry(self, db, vehicle):
+        """Processing the same message twice (as the retry policy would,
+        after a publish-ack failure or a SIGKILL redelivery) inserts one
+        occupancy row and broadcasts once — the second delivery is a no-op
+        under ON CONFLICT DO NOTHING.
+
+        This is the occupancy-specific guarantee that makes retries safe:
+        the GPS worker's telemetry insert is *not* idempotent (flagged for
+        Phase 5), but occupancy is.
+        """
+        from app.workers import occupancy_worker
+
+        msg = _build_occupancy_message(vehicle, onboard=12)
+
+        with patch.object(
+            occupancy_worker, "AsyncSessionLocal", _SessionAdapter(db)
+        ), patch.object(
+            occupancy_worker.manager,
+            "publish_to_tenant",
+            new_callable=AsyncMock,
+        ) as publish:
+            await occupancy_worker._handle(msg.model_dump())
+            await occupancy_worker._handle(
+                msg.model_dump()
+            )  # retry: same idempotency_key
+
+        # The vehicle's current_occupancy reflects the single insert.
+        await db.refresh(vehicle)
+        assert vehicle.current_occupancy == 12
+
+        # Exactly one broadcast — the second delivery found the row already
+        # present (inserted=False) and did not broadcast.
+        assert publish.await_count == 1

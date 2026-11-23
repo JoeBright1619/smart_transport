@@ -200,7 +200,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
   - Tests: worker handler commits on success; exception triggers NACK.
   - **Commit:** `backend: add occupancy worker`
 
-- [ ] **Task 3.3: Retry policy + idempotency note.**
+- [x] **Task 3.3: Retry policy + idempotency note.**
   - Same retry semantics as GPS worker.
   - In the commit message: note that `record` uses `ON CONFLICT DO NOTHING` on `idempotency_key`, so retries are safe (a retried message either inserts on first try or becomes a no-op on the second).
   - Tests: handler fails → requeued; succeeds on retry; DB has exactly one row.
