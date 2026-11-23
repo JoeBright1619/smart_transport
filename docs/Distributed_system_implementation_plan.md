@@ -193,7 +193,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
   - Tests: update `test_occupancy_mqtt_subscriber.py` accordingly.
   - **Commit:** `refactor(backend): enqueue occupancy events instead of writing synchronously`
 
-- [ ] **Task 3.2: Occupancy worker.**
+- [x] **Task 3.2: Occupancy worker.**
   - File: `backend/app/workers/occupancy_worker.py` — same shape as `gps_worker.py`.
   - Consumes `"occupancy"`, deserializes `OccupancyMessage`, calls `record(db, event)`, commits.
   - CLI entry: `python -m app.workers.occupancy_worker`.
