@@ -186,7 +186,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
 
 ### Tasks
 
-- [ ] **Task 3.1: Subscriber enqueues instead of writing.**
+- [x] **Task 3.1: Subscriber enqueues instead of writing.**
   - Modify `backend/app/services/occupancy_mqtt_subscriber.py`.
   - `_process_occupancy` changes to `await producer.publish("occupancy", OccupancyMessage(...))`.
   - Remove `AsyncSessionLocal` and `occupancy_service` imports.

@@ -168,7 +168,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     mqtt_client = MQTTClient()
     gps_subscriber = GPSMQTTSubscriber(mqtt_client, loop, producer=queue_producer)
-    occupancy_subscriber = OccupancyMQTTSubscriber(mqtt_client, loop)
+    occupancy_subscriber = OccupancyMQTTSubscriber(
+        mqtt_client, loop, producer=queue_producer
+    )
 
     mqtt_client.connect()
     # GPS subscriber sets the fallback on_message handler; occupancy
