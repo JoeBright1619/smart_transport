@@ -61,7 +61,7 @@ services:
     volumes:
       - ./backend:/app
     environment:
-      DEBUG: "true"
+      DEBUG: "false"
       SECRET_KEY: dev-secret-key-change-in-production-32chars
       ALGORITHM: HS256
       ACCESS_TOKEN_EXPIRE_MINUTES: "15"
