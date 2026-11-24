@@ -206,7 +206,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
   - Tests: handler fails → requeued; succeeds on retry; DB has exactly one row.
   - **Commit:** `backend: add retry policy to occupancy worker`
 
-- [ ] **Task 3.4: Wire the worker into Docker Compose.**
+- [x] **Task 3.4: Wire the worker into Docker Compose.**
   - Compose service `occupancy-worker`: same env, depends on `db` and `rabbitmq`.
   - **Commit:** `infra: add occupancy-worker to docker compose`
 

@@ -131,6 +131,44 @@ services:
       retries: 3
       start_period: 10s
     restart: unless-stopped
+  occupancy-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: worker
+    command: ["python", "-m", "app.workers.occupancy_worker"]
+    volumes:
+      - ./backend:/app
+    environment:
+      DEBUG: "false"
+      SECRET_KEY: dev-secret-key-change-in-production-32chars
+      ALGORITHM: HS256
+      ACCESS_TOKEN_EXPIRE_MINUTES: "15"
+      REFRESH_TOKEN_EXPIRE_DAYS: "7"
+      CORS_ORIGINS: "http://localhost:5173"
+      REDIS_URL: redis://redis:6379/0
+      SUPERADMIN_PASSWORD: Admin@123456
+      SEED_PASSWORD: Password123!
+      MQTT_BROKER_URL: mqtt
+      MQTT_BROKER_PORT: "1883"
+      MQTT_CLIENT_ID: smart-transport-backend
+      MQTT_USERNAME: ""
+      MQTT_PASSWORD: ""
+      RABBITMQ_URL: amqp://spt:spt@rabbitmq:5672/
+      GPS_SERVICE_TOKEN: ${GPS_SERVICE_TOKEN}
+      GPS_SERVICE_TENANT_ID: ${GPS_SERVICE_TENANT_ID:-ten-demo-001}
+    depends_on:
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "pgrep", "-f", "app.workers.occupancy_worker"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
   gps_service:
     build:
       context: .

@@ -157,9 +157,22 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     uvicorn_logger = logging.getLogger("uvicorn.error")
     app_logger = logging.getLogger("app")
     app_logger.setLevel(logging.INFO)
+
     if uvicorn_logger.handlers:
+        # uvicorn has installed its handlers — reuse them.
         app_logger.handlers = uvicorn_logger.handlers
         app_logger.propagate = False
+    else:
+        # uvicorn hasn't configured yet (e.g. under gunicorn or a bare
+        # asyncio.run in tests). Fall back to a basic StreamHandler so
+        # app.* logs are not silently dropped.
+        if not app_logger.handlers:
+            handler = logging.StreamHandler()
+            handler.setFormatter(
+                logging.Formatter("%(asctime)s %(levelname)-5s [%(name)s] %(message)s")
+            )
+            app_logger.addHandler(handler)
+            app_logger.propagate = False
 
     async with engine.connect() as conn:
         await conn.execute(text("SELECT 1"))
