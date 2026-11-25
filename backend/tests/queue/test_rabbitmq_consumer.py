@@ -239,9 +239,13 @@ class TestRetryPolicy:
         assert msg.rejected == []
         assert channel.default_exchange.published[0]["headers"]["x-retry-count"] == 2
 
-    async def test_max_retries_exceeded_drops_with_reject(self):
-        """At x-retry-count == max_retries, the message is dropped
-        (reject(requeue=False)) with no re-publish."""
+    async def test_max_retries_exceeded_routes_to_dlq(self):
+        """At x-retry-count == max_retries, the message is published to
+        {queue}.dlq and the original is ACKed (not rejected)."""
+        import json
+
+        from app.queue.messages import DLQEnvelope
+
         msg = _FakeMessage(
             json.dumps({"x": 1}).encode(),
             headers={"x-retry-count": 3},
@@ -253,9 +257,20 @@ class TestRetryPolicy:
 
         await consumer.consume("positions", bad_handler, stop=stop)
 
-        assert msg.acked is False
-        assert msg.rejected == [False]  # requeue=False => drop
-        assert channel.default_exchange.published == []
+        # Original ACKed, not rejected.
+        assert msg.acked is True
+        assert msg.rejected == []
+
+        # One publish, to positions.dlq, envelope-shaped.
+        assert len(channel.default_exchange.published) == 1
+        published = channel.default_exchange.published[0]
+        assert published["routing_key"] == "positions.dlq"
+        envelope = DLQEnvelope.model_validate_json(published["body"])
+        assert envelope.original == {"x": 1}
+        assert envelope.error_type == "RuntimeError"
+        assert envelope.error_message == "boom"
+        assert envelope.attempts == 3
+        assert envelope.queue == "positions"
 
     async def test_max_retries_custom_value(self):
         """A custom max_retries is honored — the same header value that

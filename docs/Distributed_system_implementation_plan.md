@@ -227,7 +227,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
   - Tests: a consumer-side helper `route_to_dlq(original, error, attempts)` publishes correctly.
   - **Commit:** `infra: add dead-letter queues for positions and occupancy`
 
-- [ ] **Task 4.2: Workers route to DLQ on max retries.**
+- [x] **Task 4.2: Workers route to DLQ on max retries.**
   - Update both workers' retry loops: after max retries, publish to `.dlq` (instead of log-and-drop).
   - Tests: handler always fails → message ends up in `.dlq` after N retries; envelope contains original + error + attempt count.
   - **Commit:** `backend: route failed messages to DLQ`

@@ -189,9 +189,9 @@ class RabbitMQConsumer:
         ACK on handler success. On handler exception, retry per the
         ``x-retry-count`` header up to ``max_retries``: re-publish the
         message with an incremented header and ACK the original. Once
-        ``x-retry-count`` reaches ``max_retries``, the message is dropped
-        (``reject(requeue=False)``) — Phase 4 will route it to a DLQ
-        instead.
+        ``x-retry-count`` >= ``max_retries``: route to ``{queue_name}.dlq``
+          via :meth:`_route_to_dlq` (publish-before-ACK, same at-least-once
+          guarantee as the retry path).
 
         Polls ``queue.get(timeout=1.0)`` so ``stop`` is checked at least
         once per second even when the queue is idle. Messages in flight when
@@ -246,22 +246,15 @@ class RabbitMQConsumer:
         - ``x-retry-count`` < ``max_retries``: re-publish the message with
           the header incremented, then ACK the original. Publish-before-ACK
           preserves at-least-once delivery if the re-publish fails.
-        - ``x-retry-count`` >= ``max_retries``: drop the message
-          (``reject(requeue=False)``). Phase 4 will publish to
-          ``{queue_name}.dlq`` instead of dropping.
+        - ``x-retry-count`` >= ``max_retries``: route to ``{queue_name}.dlq``
+          via :meth:`_route_to_dlq` (publish-before-ACK, same at-least-once
+          guarantee as the retry path).
         """
         headers = dict(message.headers or {})
         retry_count = int(headers.get("x-retry-count", 0))
 
         if retry_count >= self._max_retries:
-            logger.error(
-                "Message on %s exceeded max retries (%d); dropping. error=%r",
-                queue_name,
-                self._max_retries,
-                exc,
-            )
-            # Phase 4: publish to f"{queue_name}.dlq" then ack() instead.
-            await message.reject(requeue=False)
+            await self._route_to_dlq(message, queue_name, exc)
             return
 
         next_count = retry_count + 1
