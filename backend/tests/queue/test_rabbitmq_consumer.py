@@ -143,7 +143,8 @@ class TestSetup:
     async def test_declares_durable_queue(self):
         consumer, channel, _, _, stop = _make_consumer([])
         await consumer.consume("positions", _noop_handler, stop=stop)
-        assert channel.declared == [("positions", True)]
+        assert ("positions", True) in channel.declared
+        assert ("positions.dlq", True) in channel.declared
 
     async def test_sets_prefetch_count(self):
         consumer, channel, _, _, stop = _make_consumer([])
@@ -349,3 +350,107 @@ class TestStopBehaviour:
         assert m3.acked is False
         assert m3.rejected == []
         assert queue.message_count == 2  # m2, m3 remain
+
+
+class TestRouteToDLQ:
+    async def test_route_publishes_envelope_and_acks_original(self):
+        """_route_to_dlq publishes the DLQEnvelope to {queue}.dlq and
+        ACKs the original."""
+        import json
+
+        from app.queue.messages import DLQEnvelope
+
+        # Build a message that's already at max retries.
+        original_body = json.dumps({"vehicle_id": "veh-1", "speed": 30}).encode()
+        msg = _FakeMessage(original_body, headers={"x-retry-count": 3})
+        consumer, channel, _, _, _ = _make_consumer([], max_retries=3)
+
+        # Call _route_to_dlq directly (the consumer's channel is opened
+        # by consume; we need to prime it).
+        # Easier: drive through consume by having the handler raise 4 times?
+        # No — _route_to_dlq is what we're testing. Prime the channel:
+        consumer._connection = await consumer._connect_factory()
+        consumer._channel = await consumer._connection.channel()
+
+        await consumer._route_to_dlq(msg, "positions", RuntimeError("db down"))
+
+        # Original ACKed (not rejected).
+        assert msg.acked is True
+        assert msg.rejected == []
+
+        # Exactly one publish, to positions.dlq.
+        assert len(channel.default_exchange.published) == 1
+        published = channel.default_exchange.published[0]
+        assert published["routing_key"] == "positions.dlq"
+        assert published["headers"]["x-retry-count"] == 3
+
+        # The body parses as a DLQEnvelope with the right fields.
+        envelope = DLQEnvelope.model_validate_json(published["body"])
+        assert envelope.original == {"vehicle_id": "veh-1", "speed": 30}
+        assert envelope.error_type == "RuntimeError"
+        assert envelope.error_message == "db down"
+        assert envelope.attempts == 3
+        assert envelope.queue == "positions"
+        assert envelope.failed_at.tzinfo is not None
+
+    async def test_dlq_publish_failure_does_not_ack(self):
+        """If the DLQ publish raises, the original is NOT ACKed — the
+        broker redelivers it (at-least-once)."""
+        import json
+        import pytest
+
+        msg = _FakeMessage(json.dumps({"x": 1}).encode(), headers={"x-retry-count": 3})
+        consumer, channel, _, _, _ = _make_consumer([], max_retries=3)
+        consumer._connection = await consumer._connect_factory()
+        consumer._channel = await consumer._connection.channel()
+        channel.default_exchange.raise_on_publish = RuntimeError("dlq down")
+
+        with pytest.raises(RuntimeError, match="dlq down"):
+            await consumer._route_to_dlq(msg, "positions", RuntimeError("boom"))
+
+        assert msg.acked is False
+        assert msg.rejected == []
+
+    async def test_route_uses_max_retries_for_attempts(self):
+        """attempts in the envelope == max(retry_count, 1)."""
+        import json
+
+        from app.queue.messages import DLQEnvelope
+
+        msg = _FakeMessage(
+            json.dumps({"x": 1}).encode(),
+            headers={"x-retry-count": 5},  # higher than max_retries
+        )
+        consumer, channel, _, _, _ = _make_consumer([], max_retries=3)
+        consumer._connection = await consumer._connect_factory()
+        consumer._channel = await consumer._connection.channel()
+
+        await consumer._route_to_dlq(msg, "positions", RuntimeError("boom"))
+
+        published = channel.default_exchange.published[0]
+        envelope = DLQEnvelope.model_validate_json(published["body"])
+        assert envelope.attempts == 5  # max(5, 1) = 5
+
+    async def test_route_handles_missing_retry_header(self):
+        """A message with no x-retry-count header gets attempts=1 (not 0)."""
+        import json
+
+        from app.queue.messages import DLQEnvelope
+
+        msg = _FakeMessage(json.dumps({"x": 1}).encode())  # no headers
+        consumer, channel, _, _, _ = _make_consumer([], max_retries=3)
+        consumer._connection = await consumer._connect_factory()
+        consumer._channel = await consumer._connection.channel()
+
+        await consumer._route_to_dlq(msg, "positions", RuntimeError("boom"))
+
+        published = channel.default_exchange.published[0]
+        envelope = DLQEnvelope.model_validate_json(published["body"])
+        assert envelope.attempts == 1
+
+    async def test_consume_declares_dlq_alongside_queue(self):
+        """consume declares {queue_name}.dlq alongside {queue_name}."""
+        consumer, channel, _, _, stop = _make_consumer([])
+        await consumer.consume("positions", _noop_handler, stop=stop)
+        assert ("positions", True) in channel.declared
+        assert ("positions.dlq", True) in channel.declared

@@ -220,7 +220,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
 
 ### Tasks
 
-- [ ] **Task 4.1: Configure DLQs in RabbitMQ.**
+- [x] **Task 4.1: Configure DLQs in RabbitMQ.**
   - Each main queue (`positions`, `occupancy`) gets a corresponding `.dlq` queue.
   - Producer side: declare the DLQ alongside the main queue at startup.
   - Consumer side: on max retries, publish the message to `.dlq` with an envelope `{original: <message>, error: <str>, attempts: <int>}`.

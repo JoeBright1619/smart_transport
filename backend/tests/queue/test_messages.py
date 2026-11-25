@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import pytest
 from pydantic import ValidationError
 
-from app.queue.messages import OccupancyMessage, PositionMessage
+from app.queue.messages import DLQEnvelope, OccupancyMessage, PositionMessage
 from app.schemas.gps import GPSPositionUpdate
 from app.schemas.occupancy import OccupancyEvent
 
@@ -225,3 +225,66 @@ class TestOccupancyMessage:
         dumped["event"]["future_field"] = "ignored"
         restored = OccupancyMessage.model_validate(dumped)
         assert not hasattr(restored.event, "future_field")
+
+
+class TestDLQEnvelope:
+    """Tests for the dead-letter envelope."""
+
+    def _valid_envelope_data(self) -> dict:
+        return {
+            "original": {"vehicle_id": "veh-123", "speed": 45},
+            "error_type": "RuntimeError",
+            "error_message": "db down",
+            "attempts": 3,
+            "queue": "positions",
+            "failed_at": datetime(2026, 11, 24, 12, 0, tzinfo=timezone.utc),
+        }
+
+    def test_valid_envelope(self):
+        env = DLQEnvelope(**self._valid_envelope_data())
+        assert env.original["vehicle_id"] == "veh-123"
+        assert env.error_type == "RuntimeError"
+        assert env.attempts == 3
+        assert env.queue == "positions"
+        assert env.failed_at.tzinfo is not None
+
+    def test_missing_original_fails(self):
+        data = self._valid_envelope_data()
+        del data["original"]
+        with pytest.raises(Exception):
+            DLQEnvelope(**data)
+
+    def test_missing_error_type_fails(self):
+        data = self._valid_envelope_data()
+        del data["error_type"]
+        with pytest.raises(Exception):
+            DLQEnvelope(**data)
+
+    def test_empty_error_type_fails(self):
+        data = self._valid_envelope_data()
+        data["error_type"] = ""
+        with pytest.raises(Exception):
+            DLQEnvelope(**data)
+
+    def test_attempts_must_be_positive(self):
+        data = self._valid_envelope_data()
+        data["attempts"] = 0
+        with pytest.raises(Exception):
+            DLQEnvelope(**data)
+
+    def test_naive_failed_at_fails(self):
+        data = self._valid_envelope_data()
+        data["failed_at"] = datetime(2026, 11, 24, 12, 0)  # no tzinfo
+        with pytest.raises(Exception):
+            DLQEnvelope(**data)
+
+    def test_extra_field_forbidden(self):
+        data = self._valid_envelope_data()
+        data["unexpected"] = "x"
+        with pytest.raises(ValidationError):
+            DLQEnvelope(**data)
+
+    def test_json_round_trip(self):
+        original = DLQEnvelope(**self._valid_envelope_data())
+        restored = DLQEnvelope.model_validate_json(original.model_dump_json())
+        assert restored.model_dump() == original.model_dump()

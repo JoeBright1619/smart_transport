@@ -12,6 +12,7 @@ opened lazily on first use and closed explicitly via ``close()``.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import json
 import logging
 from typing import Any, Awaitable, Callable
@@ -21,6 +22,7 @@ from aio_pika import DeliveryMode, Message
 from pydantic import BaseModel
 
 from app.core.config import settings
+from app.queue.messages import DLQEnvelope
 
 logger = logging.getLogger(__name__)
 
@@ -200,9 +202,12 @@ class RabbitMQConsumer:
         await self._channel.set_qos(prefetch_count=self._prefetch_count)
 
         queue = await self._channel.declare_queue(queue_name, durable=True)
+        dlq_name = f"{queue_name}.dlq"
+        await self._channel.declare_queue(dlq_name, durable=True)
         logger.info(
-            "RabbitMQ consumer started: queue=%s prefetch=%d max_retries=%d",
+            "RabbitMQ consumer started: queue=%s dlq=%s prefetch=%d max_retries=%d",
             queue_name,
+            dlq_name,
             self._prefetch_count,
             self._max_retries,
         )
@@ -279,6 +284,45 @@ class RabbitMQConsumer:
             retry_message, routing_key=queue_name
         )
         await message.ack()
+
+    async def _route_to_dlq(
+        self,
+        message: Any,
+        queue_name: str,
+        exc: Exception,
+    ) -> None:
+        """Publish a message to its dead-letter queue and ACK the original."""
+
+        headers = dict(message.headers or {})
+        retry_count = int(headers.get("x-retry-count", 0))
+
+        envelope = DLQEnvelope(
+            original=json.loads(message.body),
+            error_type=type(exc).__name__,
+            error_message=str(exc),
+            attempts=max(retry_count, 1),
+            queue=queue_name,
+            failed_at=datetime.now(timezone.utc),
+        )
+        dlq_message = aio_pika.Message(
+            body=envelope.model_dump_json().encode("utf-8"),
+            headers=headers,
+            delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
+            content_type="application/json",
+        )
+        await self._channel.default_exchange.publish(
+            dlq_message, routing_key=f"{queue_name}.dlq"
+        )
+        await message.ack()
+        logger.error(
+            "Message on %s exceeded max retries (%d); routed to %s.dlq. "
+            "error=%s: %s",
+            queue_name,
+            self._max_retries,
+            queue_name,
+            envelope.error_type,
+            envelope.error_message,
+        )
 
     async def close(self) -> None:
         """Close the channel and connection if open. Idempotent."""
