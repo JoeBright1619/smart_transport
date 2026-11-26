@@ -232,7 +232,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
   - Tests: handler always fails → message ends up in `.dlq` after N retries; envelope contains original + error + attempt count.
   - **Commit:** `backend: route failed messages to DLQ`
 
-- [ ] **Task 4.3: DLQ inspector CLI.**
+- [x] **Task 4.3: DLQ inspector CLI.**
   - File: `backend/scripts/inspect_dlq.py`.
   - Usage: `python scripts/inspect_dlq.py positions` lists recent DLQ messages with error reasons.
   - Optional flag `--replay <message_id>` republishes a message to the main queue.
