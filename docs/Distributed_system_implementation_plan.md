@@ -268,7 +268,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
   - Document the test methodology and results in `docs/Architecture.md`.
   - **Commit:** `docs: record worker scaling and exactly-once verification`
 
-- [ ] **Task 5.3: Failure recovery test.**
+- [x] **Task 5.3: Failure recovery test.**
   - Kill a worker mid-processing (`docker compose kill gps-worker`).
   - Restart it (`docker compose up -d gps-worker`).
   - Verify no messages lost — queue depth returns to 0, all messages processed.

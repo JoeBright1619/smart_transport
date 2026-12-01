@@ -672,3 +672,39 @@ mirroring `occupancy_service.record`'s idempotency-key pattern. This makes
 the position pipeline idempotent under retry and redelivery, closing the gap.
 Tracked for Phase 7 (failure-path verification) — see §14.4 and the Phase 5
 summary.
+
+### 14.10 Worker failure recovery
+
+**Mechanism.** RabbitMQ holds unACKed messages until the consumer ACKs. If a
+worker dies (SIGKILL, crash, container kill) with an in-flight message, that
+message is returned to the queue and redelivered to another worker (or to the
+restarted one). Since the handler commits the DB transaction *before* ACK
+(§14.4), the possible outcomes are:
+
+- committed and ACKed → message gone, row exists (no loss);
+- committed but not ACKed → redelivered → handler runs again → duplicate row
+  (at-least-once, §14.4), no loss;
+- not committed, not ACKed → redelivered → handler runs again → one row
+  (the first attempt rolled back), no loss.
+
+A message is lost only if the ACK is sent before the commit — not the case here.
+
+**Methodology.** With the backend (MQTT subscriber) stopped to isolate from
+live traffic, 3 gps-workers running, and the `positions` queue drained:
+publish 1000 unique position messages, immediately `docker kill` the
+`gps-worker-3` container, let the two survivors drain the queue to 0, then
+restart the killed worker (`docker start gps-worker-3`) and confirm all three
+are healthy.
+
+**Result.** Baseline 702,769 → 703,769 telemetry rows after the run. Delta =
+exactly 1,000, zero duplicate `(tenant_id, vehicle_id, timestamp)` tuples,
+queue drained to 0. The kill landed between messages (worker idle at the
+instant of SIGKILL), so no in-flight message was at risk; the two survivors
+completed the burst and the restarted worker rejoined healthy. No message lost.
+
+**Scope.** This verifies the no-loss property of the failure-recovery
+mechanism for a kill between messages. A kill *mid-handler* (after commit,
+before ACK) would produce one duplicate row — the at-least-once case
+documented in §14.4, not a loss. The `telemetry` table's lack of a unique
+constraint (§14.9) means that duplicate would persist; the planned fix
+(unique constraint + `ON CONFLICT DO NOTHING`) closes it.
