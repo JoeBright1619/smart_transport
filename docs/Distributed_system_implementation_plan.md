@@ -255,7 +255,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
 
 ### Tasks
 
-- [ ] **Task 5.1: Scale worker services.**
+- [x] **Task 5.1: Scale worker services.**
   - `docker compose up -d --scale gps-worker=3 --scale occupancy-worker=3`.
   - Verify each worker is consuming from the same queue (RabbitMQ management UI → Queues → consumers count).
   - No code change — this is a verification step that proves the design scales.

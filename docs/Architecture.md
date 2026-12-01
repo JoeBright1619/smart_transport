@@ -593,3 +593,41 @@ most recently **written** position, not the most recently **received**. The
 typical lag between MQTT receipt and DB write is < 100ms; under load it can
 spike. The frontend's 5s WebSocket broadcast interval already tolerates
 this — no client code change was needed.
+
+### 14.8 Worker scaling
+
+Both worker services scale horizontally:
+
+    docker compose up -d --scale gps-worker=3 --scale occupancy-worker=3
+
+With the pull model (§14.2), N workers on one queue are **N competing
+pullers** — the broker does not dispatch; each worker's `queue.get()` loop
+polls independently. This gives correct load distribution at demo
+throughput (verified: 3 gps-workers, 12 consecutive messages, 4 per worker,
+0 duplicated correlation_ids). At high throughput, the push model
+(`basic.consume` with `prefetch_count`) provides broker-side fair dispatch
+and is a Phase 5+ refinement.
+
+**Verifying the scaled state:**
+
+| Check | Command | Expected |
+|---|---|---|
+| Containers | `docker compose ps gps-worker occupancy-worker` | 3 each, all `(healthy)` |
+| Connections | `rabbitmqctl list_connections user state` | 7 `spt running` (1 backend + 3 gps + 3 occupancy) |
+| Drain | `rabbitmqctl list_queues name messages` | `positions`/`occupancy` near 0 |
+| Distribution | `docker compose logs gps-worker --tail 20 \| Select-String "Processed position"` | all three container prefixes, distinct correlation_ids |
+
+**Caveat:** `rabbitmqctl list_consumers` and `list_queues`'s consumer-count
+column will show **0** for both queues. This is expected for the pull model —
+`basic.get` does not register a consumer subscription (§14.2). Connections
+(`list_connections`) are the right signal, not consumers.
+
+**Log accumulation caveat:** `docker compose logs gps-worker | Select-String
+"RabbitMQ consumer started" | Measure-Object` counts lines across the
+container's entire lifetime, including restarts. A worker restarted 5 times
+logs the line 5 times. Use per-container prefixes (`gps-worker-1 | ...`) to
+distinguish current workers from history.
+
+**To scale back:**
+
+    docker compose up -d --scale gps-worker=1 --scale occupancy-worker=1
