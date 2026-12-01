@@ -1,8 +1,7 @@
 # Smart Transport
 
-A multi-tenant public transport management system built as a three-service
-distributed system: a FastAPI backend, two microservices (`gps_service`,
-`passenger_service`) connected by MQTT, and a React/Vite frontend.
+A multi-tenant public transport management system built as a distributed system: a FastAPI backend, two microservices (`gps_service`,
+`passenger_service`) connected by MQTT, a RabbitMQ-backed async pipeline with horizontally scalable worker processes, and a React/Vite frontend.
 
 The system simulates a fleet of buses moving along routes in real time,
 tracks their positions, and derives passenger occupancy at each stop — all
@@ -23,6 +22,12 @@ persisted to Postgres and broadcast to a live map over WebSocket.
   paho-mqtt, with an async test suite on in-memory SQLite.
 - **Real-time dashboard.** React + TypeScript + Leaflet with a WebSocket-driven
   live vehicle map, analytics charts, and PDF export.
+
+- **Asynchronous processing with RabbitMQ.** MQTT subscribers enqueue positions and occupancy events; separate worker processes consume and write to Postgres. Backpressure is handled by the queue — a slow database never stalls MQTT ingestion.
+
+- **Retry with dead-letter queues.** Messages that fail are retried with an `x-retry-count` header; after `WORKER_MAX_RETRIES` they're routed to `{queue}.dlq` with a structured envelope, inspectable and replayable via `scripts.inspect_dlq`.
+
+- **Horizontal scaling.** Both worker services scale independently (``docker compose up -d --scale gps-worker=3``); competing pullers share the queue.
 
 See [`docs/Architecture.md`](docs/Architecture.md) for the full design and
 [`docs/Architecture.md#12-known-gaps-after-phase-5`](docs/Architecture.md#12-known-gaps-after-phase-5)
@@ -48,7 +53,7 @@ for what's intentionally out of scope.
 | Backend | FastAPI, SQLAlchemy 2 (async), Alembic, Pydantic v2 |
 | Database | PostgreSQL 15 |
 | Cache / real-time | Redis 7 (pub/sub + caching) |
-| Event transport | MQTT (Eclipse Mosquitto) |
+| Event transport | MQTT (Eclipse Mosquitto) → RabbitMQ (async pipeline) |
 | Auth | JWT access tokens, HttpOnly refresh-token cookies |
 | Frontend | React 18, Vite, TypeScript, React Router |
 | UI | Radix UI, Tailwind CSS, Lucide icons |
@@ -56,19 +61,24 @@ for what's intentionally out of scope.
 | PDF export | jsPDF, jspdf-autotable |
 | Services | FastAPI (×3), paho-mqtt, aiohttp |
 | Tooling | Docker Compose, pytest, Ruff |
+| Async queue | RabbitMQ 3 (management) |
+| Queue client | aio-pika |
 
 ## Repository Structure
 
 ```text
 smart_transport/
   backend/              FastAPI app, routers, schemas, models, migrations, tests
+    app/queue/            RabbitMQ producer/consumer, message schemas, DLQ routing
+    app/workers/          gps_worker, occupancy_worker (consumers)
+    scripts/              operational CLIs (inspect_dlq, publish_test_positions, ...)
   frontend/             React/Vite frontend application
   gps_service/          Vehicle simulation, MQTT position publisher
   passenger_service/    Passenger simulation, MQTT occupancy publisher
   docs/                 Architecture, setup, API notes, seed plan, roadmap
   shared/               Shared planning and conventions
-  docker-compose.yml    Six services: backend, gps_service, passenger_service,
-                        PostgreSQL, Redis, MQTT
+  docker-compose.yml      Nine services: backend, gps-worker, occupancy-worker,                     gps_service, passenger_service, PostgreSQL, Redis,
+                          MQTT, RabbitMQ
 ```
 
 ## Prerequisites
@@ -100,6 +110,8 @@ This starts PostgreSQL, Redis, MQTT, the FastAPI backend, `gps_service`, and
 | PostgreSQL | `localhost:5432` |
 | Redis | `localhost:6379` |
 | MQTT | `localhost:1883` (WebSocket MQTT: `localhost:9001`) |
+| RabbitMQ (AMQP) | `localhost:5672` |
+| RabbitMQ management UI | `http://localhost:15672` (`spt` / `spt`) |
 
 Wait for containers to report healthy:
 
@@ -181,6 +193,9 @@ docker compose logs -f backend                            # stream backend logs
 docker compose logs -f passenger_service                  # stream passenger-service logs
 docker compose down                                       # stop all services
 docker compose down -v                                    # stop and delete volumes (wipes database)
+docker compose logs -f gps-worker                         # stream worker logs
+docker compose up -d --scale gps-worker=3                 # scale workers
+docker compose exec backend python -m scripts.inspect_dlq positions   # DLQ inspector
 ```
 
 Database migrations (inside container):
@@ -243,6 +258,7 @@ aliases). Interactive OpenAPI docs are available at
 - [MVP scope](docs/MVP-Scope.md)
 - [Seed plan](docs/Seed-Plan.md)
 - [Roadmap](docs/Roadmap.md)
+- [Distributed systems behavior](docs/Architecture.md#14-distributed-systems-behavior) — queue, retries, DLQ, consistency
 
 ## Connecting to Databases
 
