@@ -239,7 +239,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
   - Tests: CLI lists messages; replay re-publishes; non-existent queue errors cleanly.
   - **Commit:** `backend: add DLQ inspector script`
 
-- [ ] **Task 4.4: Integration test for poison-message flow.**
+- [x] **Task 4.4: Integration test for poison-message flow.**
   - Publish an invalid payload (schema fails on deserialize).
   - Worker consumes, fails, retries N times, routes to DLQ.
   - Inspector CLI lists it.
