@@ -741,3 +741,60 @@ before ACK) would produce one duplicate row — the at-least-once case
 documented in §14.4, not a loss. The `telemetry` table's lack of a unique
 constraint (§14.9) means that duplicate would persist; the planned fix
 (unique constraint + `ON CONFLICT DO NOTHING`) closes it.
+
+### 14.11 Consistency model
+
+The read API is **eventually consistent** with MQTT ingestion. `GET
+/vehicles/{id}` (and the WebSocket `vehicle_update` broadcast) reflects the
+most recently **written** position, not the most recently **received** one.
+Between the moment a position arrives on MQTT and the moment it is visible
+via the API, there is a window during which the two disagree.
+
+**Pipeline stages and where lag accrues:**
+
+1. **MQTT receipt → publish to `positions`** (backend subscriber):
+   sub-millisecond. The subscriber validates and calls
+   `queue_producer.publish`; it does not touch the DB.
+2. **`positions` queue → worker pull** (gps-worker): bounded by the worker's
+   `queue.get(timeout=1.0)` poll and the queue depth. At steady state
+   (producer and consumer rates matched) the queue is near-empty and pickup
+   is near-instant. Under backlog, the newest message waits behind older
+   ones — lag grows linearly with queue depth.
+3. **Handler + commit** (gps-worker): ~5–15 ms per message
+   (`process_gps_update`: vehicle lookup, update, telemetry insert, alert
+   queries).
+4. **Read API** (backend): reads the DB; reflects the last committed write.
+
+**Typical lag: < 100 ms** end-to-end at the demo's ~1.6 msg/s with a healthy
+worker. **Under backlog:** can spike. During the 36k-message backlog incident
+(a worker was wedged for ~6 hours), the API reflected progressively staler
+state — up to ~6 hours behind at the peak — until the queue drained
+(~6 minutes at 3 workers).
+
+**What this means for clients:**
+
+- **The 5-second WebSocket broadcast interval already tolerates the lag.** A
+  <100 ms write lag is invisible against a 5 s refresh. No client code change
+  is needed.
+- **The `vehicle_update` message's `timestamp` is the position's MQTT
+  timestamp, not the write time.** A client that needs to know "how fresh is
+  this" compares `timestamp` to `now()` — that difference is the end-to-end
+  lag plus the source's own ~5 s tick. It is *not* a write-time indicator;
+  two updates with the same `timestamp` and different write times would look
+  identical.
+- **Read-your-writes is not guaranteed.** If a client writes and immediately
+  reads, the read may reflect the old state. Today clients are readers only
+  (the sole writer is the MQTT pipeline), so this is not a live concern; a
+  future client-write path (e.g. a dispatcher editing vehicle metadata) would
+  need to account for the write-then-read lag.
+
+**Why not strong consistency?** The queue decouples ingestion from
+persistence by design (§14.1). Making the API strongly consistent would
+require the subscriber to block on the DB write — the pre-Phase-2 behavior
+that reintroduced the MQTT-consumer stall the queue was built to eliminate.
+
+**Why the floor isn't zero:** the worker's `queue.get(timeout=1.0)` poll
+means a message that arrives just after a `get` timed out waits up to ~1 s
+before the next poll. At the demo's ~1.6 msg/s this rarely bites (the next
+message arrives before the 1 s window elapses), but it's the reason "typical
+<100 ms" is not "always <100 ms."

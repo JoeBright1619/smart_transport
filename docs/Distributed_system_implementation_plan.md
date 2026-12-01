@@ -290,7 +290,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
   - Diagram: `gps_service → MQTT → backend subscriber → RabbitMQ → gps-worker → DB`.
   - **Commit:** `docs: update data flow diagram for async pipeline`
 
-- [ ] **Task 6.2: Add "Consistency model" section.**
+- [x] **Task 6.2: Add "Consistency model" section.**
   - Explain that `GET /vehicles/{id}` reflects the most recently **written** position, not the most recently **received**.
   - Typical lag: < 100ms; under load can spike.
   - Note that the frontend's 5s WS broadcast interval already tolerates this — no client code change needed.
