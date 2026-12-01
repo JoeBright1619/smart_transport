@@ -261,7 +261,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
   - No code change — this is a verification step that proves the design scales.
   - **Commit:** `docs: verify worker scaling with docker compose`
 
-- [ ] **Task 5.2: Exactly-once verification under scaling.**
+- [x] **Task 5.2: Exactly-once verification under scaling.**
   - Publish 1000 unique position messages.
   - Assert `SELECT COUNT(*) FROM telemetry` reflects exactly 1000 new rows.
   - Assert no duplicates: `SELECT COUNT(*), vehicle_id, timestamp FROM telemetry GROUP BY vehicle_id, timestamp HAVING COUNT(*) > 1` → zero rows.

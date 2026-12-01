@@ -631,3 +631,44 @@ distinguish current workers from history.
 **To scale back:**
 
     docker compose up -d --scale gps-worker=1 --scale occupancy-worker=1
+
+### 14.9 Exactly-once verification under scaling
+
+**Methodology.** Both worker services scaled to 3 replicas. The FastAPI backend
+(the MQTT subscriber / producer side) was stopped so the only source of
+`positions` messages was the test burst — this isolates the measurement from
+the live `gps_service` simulator (~1.6 msg/s). A one-shot container from the
+backend image (`docker compose run --rm backend python -m
+scripts.publish_test_positions --count 1000`) published 1000 unique position
+messages. The 3 gps-workers drained them. `COUNT(*)` on `telemetry` was
+recorded before and after; a duplicate query grouped by
+`(tenant_id, vehicle_id, timestamp)` over the burst window.
+
+**Result.** Delta = 1,000 rows (700,744 → 701,744), 0 duplicates. All 1000
+messages processed exactly once.
+
+**Scope of the guarantee.** This verifies the **normal path**: every message
+published once, delivered once, processed once, ACKed once. It does not
+verify exactly-once under failure. At-least-once delivery means a message
+can be processed twice when:
+
+1. The retry re-publish + ACK sequence has a publish success followed by an
+   ACK failure (§14.4) — the original is redelivered *and* the retry copy
+   exists, so both are processed.
+2. A worker is SIGKILLed after committing the DB transaction but before the
+   ACK (§14.4) — the broker redelivers on restart, and the handler runs again.
+
+The `telemetry` table currently has a **non-unique** index on
+`(tenant_id, vehicle_id, timestamp)` — no unique constraint. So a duplicate
+delivery produces a duplicate row. A pre-existing duplicate in the table
+(`ten-demo-001 / veh-006 / 2026-11-23T08:49:05Z`) is evidence that this gap
+is reachable — it dates from the 36k-message backlog drain (a worker
+restart mid-drain), not from the normal path.
+
+**Known gap / planned fix.** Add a unique constraint on
+`(tenant_id, vehicle_id, timestamp)` and change the insert in
+`gps_handler.process_gps_update` to `INSERT ... ON CONFLICT DO NOTHING`,
+mirroring `occupancy_service.record`'s idempotency-key pattern. This makes
+the position pipeline idempotent under retry and redelivery, closing the gap.
+Tracked for Phase 7 (failure-path verification) — see §14.4 and the Phase 5
+summary.
