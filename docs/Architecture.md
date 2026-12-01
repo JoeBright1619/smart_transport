@@ -23,15 +23,33 @@ The system serves five actors:
 ```
 ┌──────────────────┐       REST / WSS       ┌──────────────────────────────┐
 │ Frontend          │◄──────────────────────►│ backend                      │
-│ React SPA         │                        │ REST API + WebSocket server │
-└──────────────────┘                        └───────┬───────────┬──────────┘
-                                                     │           │
-                                               PostgreSQL       Redis
-                                               vehicles,        tenant-scoped
-                                               telemetry,       WebSocket pub/sub
-                                               occupancy data
-                                                     ▲
-                                                     │ subscribes
+│ React SPA         │                        │ REST API + WebSocket server  │
+└──────────────────┘                        │ MQTT subscribers             │
+                                            └───────┬───────────┬──────────┘
+                                                    │           │
+                                              PostgreSQL       Redis
+                                              vehicles,        tenant-scoped
+                                              telemetry,       WebSocket pub/sub
+                                              occupancy data
+                                                    ▲
+                                                    │ writes
+                                            ┌───────┴────────┐
+                                            │ gps-worker      │
+                                            │ occupancy-worker│
+                                            └───────▲────────┘
+                                                    │ consumes
+                                            ┌───────┴────────┐
+                                            │ RabbitMQ        │
+                                            │ positions,      │
+                                            │ occupancy,      │
+                                            │ *.dlq           │
+                                            └───────▲────────┘
+                                                    │ publishes
+                                            ┌───────┴────────┐
+                                            │ backend         │
+                                            │ MQTT subscribers│
+                                            └───────▲────────┘
+                                                    │ subscribes
                     gps/{tenant}/{vehicle}/position │
 ┌──────────────────┐                         ┌──────┴──────┐
 │ gps_service      │── publishes ───────────►│ MQTT broker │◄── publishes ─┐
@@ -352,15 +370,30 @@ gps_service
         │                        detects stop arrivals and simulates boarding/alighting
         │                        │ publishes gps/{tenant}/{vehicle}/occupancy
         ▼                        ▼
-GPSMQTTSubscriber             OccupancyMQTTSubscriber
-        │                        │ idempotent record()
+GPSMQTTSubscriber          OccupancyMQTTSubscriber
+        │                        │
+        │ publishes              │ publishes
         ▼                        ▼
-vehicles lat/lng/speed/        occupancy_events + boarding_passenger_events;
-heading/fuel + telemetry       vehicles.current_occupancy; analytics revenue;
-        │                      capacity alert
+positions queue  ────────►  occupancy queue        (RabbitMQ)
+        │                        │
+        │ consumed by            │ consumed by
+        ▼                        ▼
+gps-worker                 occupancy-worker
+        │                        │ process_gps_update / idempotent record()
+        │                        │
+        ▼                        ▼
+vehicles lat/lng/speed/    occupancy_events + boarding_passenger_events;
+heading/fuel + telemetry   vehicles.current_occupancy; analytics revenue;
+                           capacity alert
+        │                        │
+        │  on max retries        │  on max retries
+        ▼                        ▼
+positions.dlq              occupancy.dlq  (poison messages, inspectable via
+                          scripts.inspect_dlq)
         └──────────────┬───────────────┘
                        ▼
-        WebSocket tracking loop reads persisted vehicle state
+        Occupancy worker also publishes the post-commit
+        vehicle_occupancy_updated event to Redis
                        │
                        ▼
         Redis pub/sub: vehicle_updates:{tenant_id}

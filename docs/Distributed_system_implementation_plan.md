@@ -285,7 +285,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
 
 ### Tasks
 
-- [ ] **Task 6.1: Update `docs/Architecture.md` data flow section.**
+- [x] **Task 6.1: Update `docs/Architecture.md` data flow section.**
   - Insert the queue between MQTT subscriber and DB.
   - Diagram: `gps_service → MQTT → backend subscriber → RabbitMQ → gps-worker → DB`.
   - **Commit:** `docs: update data flow diagram for async pipeline`
