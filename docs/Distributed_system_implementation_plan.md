@@ -296,7 +296,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
   - Note that the frontend's 5s WS broadcast interval already tolerates this — no client code change needed.
   - **Commit:** `docs: document eventual consistency model`
 
-- [ ] **Task 6.3: Update `docs/Dev-Setup.md`.**
+- [x] **Task 6.3: Update `docs/Dev-Setup.md`.**
   - Add "Running the workers" section.
   - Explain that `docker compose up` starts everything including workers.
   - Note the new `RABBITMQ_URL` env var.

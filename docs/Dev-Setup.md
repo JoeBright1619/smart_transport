@@ -46,6 +46,8 @@ All commands below are run **from the repository root** unless stated otherwise.
 | `backend` | built from `backend/Dockerfile` | `8000` | FastAPI app, REST + WebSocket, MQTT subscribers |
 | `gps_service` | built from `gps_service/Dockerfile` | `8001` | Simulates bus positions → MQTT |
 | `passenger_service` | built from `passenger_service/Dockerfile` | `8002` | Derives occupancy → MQTT |
+| `gps-worker` | built from `backend/Dockerfile` (`target: worker`) | — | Consumes `positions` from RabbitMQ; writes vehicle/telemetry/alerts |
+| `occupancy-worker` | built from `backend/Dockerfile` (`target: worker`) | — | Consumes `occupancy`; writes occupancy, broadcasts `vehicle_occupancy_updated` |
 
 `backend` waits for `db`, `redis`, and `rabbitmq` to report `healthy`, and for
 `mqtt` to be `started`, before it boots. The two simulation services wait for
@@ -129,7 +131,9 @@ when running natively) are correct in both modes.
 ```bash
 docker compose up -d
 ```
-
+This starts nine services: the three services from §2's table, plus
+gps-worker and occupancy-worker. The workers are ordinary containers —
+docker compose ps shows them alongside the rest. docker compose logs gps-worker (or occupancy-worker) streams their output.
 Wait for `backend` and `rabbitmq` to report `healthy`:
 
 ```bash
@@ -250,6 +254,54 @@ curl.exe -s -o NUL -w "%{http_code}`n" http://localhost:15672   # PowerShell: ex
 (Invoke-WebRequest -UseBasicParsing http://localhost:15672).StatusCode
 ```
 
+### Workers
+
+Two worker processes consume from RabbitMQ:
+
+| Worker | Queue | What it does |
+|---|---|---|
+| `gps-worker` | `positions` | Runs `process_gps_update` per message: updates `vehicles`, inserts `telemetry`, fires alerts. |
+| `occupancy-worker` | `occupancy` | Runs `occupancy_service.record` per message: inserts occupancy + passengers, updates `vehicles.current_occupancy`, upserts analytics, broadcasts `vehicle_occupancy_updated` on insert. |
+
+Both are started by `docker compose up -d`. Each runs as its own container,
+scales horizontally (`docker compose up -d --scale gps-worker=3`), and uses
+the **pull model** (`queue.get()` in a loop, not `basic.consume`) — so
+`rabbitmqctl list_consumers` shows **nothing** and `list_queues`'s
+consumer-count column reads **0**. That's expected, not a fault; the worker's
+connection is visible in `rabbitmqctl list_connections`. See
+`docs/Architecture.md` §14.2.
+
+To watch a worker process messages:
+
+    docker compose logs -f gps-worker
+    # "Processed position for vehicle ... (correlation_id=..., status=processed)"
+
+### Dead-letter queues
+
+Each main queue has a companion `{queue}.dlq` (`positions.dlq`,
+`occupancy.dlq`). A message that fails `WORKER_MAX_RETRIES` (default 3) times
+is published there as a `DLQEnvelope` — original body, error type/message,
+attempt count, source queue, timestamp — and persisted in the
+`rabbitmq_data` volume.
+
+**Inspect and replay** with the CLI (inside the backend container or a venv
+with `aio-pika`):
+
+    # List messages (peek — messages stay in the DLQ):
+    docker compose exec backend python -m scripts.inspect_dlq positions
+
+    # JSON output (for scripting):
+    docker compose exec backend python -m scripts.inspect_dlq positions --json
+
+    # Replay the Nth message (1-based, current queue order) to the main
+    # queue and remove it from the DLQ:
+    docker compose exec backend python -m scripts.inspect_dlq positions --replay 2
+
+Listing is a peek: the CLI fetches messages unacked, displays them, and
+requeues them (`nack(requeue=True)`) — so it never loses or reorders
+messages. Replaying strips `x-retry-count` (fresh retry budget) and republishes
+the original body to the main queue.
+
 ---
 
 ## 8. Verify It Works
@@ -336,3 +388,5 @@ uvicorn main:app --reload --port 8000
 | Frontend shows stale data | Backend not reachable | Confirm `http://localhost:8000/docs` loads and `VITE_API_URL` is set |
 | WebSocket not connecting | Redis down | `docker compose up -d redis` |
 | `guest` login rejected on RabbitMQ | Connecting over network as `guest` | Use `spt` / `spt` (see section 7) |
+| Worker `(healthy)` but queue grows | `pgrep` checks process liveness, not consumption | Check `rabbitmqctl list_queues name messages` — if `positions` grows unboundedly, the worker is connected-but-not-consuming. Restart it: `docker compose restart gps-worker` |
+| DLQ inspector hangs | broker down, or a `connect_robust` retry loop | `docker compose ps rabbitmq` — the inspector needs a reachable broker |
