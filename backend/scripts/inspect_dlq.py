@@ -15,7 +15,7 @@ message gets a fresh retry budget.
 
 The list operation is not side-effect-free at the broker level: RabbitMQ has
 no native "read without consuming", so each message is fetched, displayed,
-re-published to the DLQ, and ACKed. Message order may change between runs.
+With nack-requeue, RabbitMQ puts messages back at their original position, so order is preserved.
 The worker is unaffected — it consumes from ``{queue}``, not ``{queue}.dlq``.
 """
 
@@ -69,78 +69,71 @@ def _print_message(index: int, envelope: DLQEnvelope) -> None:
 
 
 async def _list_messages(channel: Any, queue_name: str, *, as_json: bool) -> int:
-    """Drain the DLQ, printing each message; put each back. Returns count.
+    """List every DLQ message without consuming it. Returns count.
 
-    Raises ``aio_pika.exceptions.ChannelClosed`` if the queue does not exist
-    (caller catches this and treats it as "empty").
+    Messages are fetched unacked and nack-requeued at the end, so they return
+    to their original positions. If the process dies midway, the broker
+    requeues them automatically.
     """
     dlq = await channel.declare_queue(queue_name, durable=True, passive=True)
-    count = 0
+    n = dlq.declaration_result.message_count  # bound the loop
+    fetched: list[Any] = []
     collected: list[dict[str, Any]] = []
-    while True:
-        try:
-            msg = await dlq.get(no_ack=False)
-        except aio_pika.exceptions.QueueEmpty:
-            break
-        count += 1
-        envelope = DLQEnvelope.model_validate_json(msg.body)
-        if as_json:
-            collected.append(
-                {
-                    "index": count,
-                    "envelope": envelope.model_dump(mode="json"),
-                }
-            )
-        else:
-            _print_message(count, envelope)
-
-        # Put it back before moving on, so a crash mid-list never loses a
-        # message (the ACK only happens after the republish succeeds).
-        republish = Message(
-            body=msg.body,
-            headers=dict(msg.headers or {}),
-            delivery_mode=DeliveryMode.PERSISTENT,
-            content_type="application/json",
-        )
-        await channel.default_exchange.publish(republish, routing_key=queue_name)
-        await msg.ack()
+    try:
+        for _ in range(n):
+            msg = await dlq.get(no_ack=False, fail=False)  # None if empty
+            if msg is None:
+                break
+            fetched.append(msg)
+            index = len(fetched)
+            envelope = DLQEnvelope.model_validate_json(msg.body)
+            if as_json:
+                collected.append(
+                    {"index": index, "envelope": envelope.model_dump(mode="json")}
+                )
+            else:
+                _print_message(index, envelope)
+    finally:
+        for msg in fetched:
+            await msg.nack(requeue=True)
 
     if as_json:
         print(json.dumps(collected, indent=2))
-    return count
+    return len(fetched)
 
 
 async def _replay_message(
     channel: Any, dlq_name: str, main_name: str, target_index: int
 ) -> bool:
-    """Replay the target_index-th (1-based) DLQ message to the main queue.
-
-    Every other message is republished back to the DLQ (so it survives).
-    Returns True if the target was found and replayed, False if not.
-    """
     dlq = await channel.declare_queue(dlq_name, durable=True, passive=True)
     main_queue = await channel.declare_queue(main_name, durable=True)
-    index = 0
-    replayed = False
-    while True:
-        try:
-            msg = await dlq.get(no_ack=False)
-        except aio_pika.exceptions.QueueEmpty:
-            break
-        index += 1
+    n = dlq.declaration_result.message_count
+    if not 1 <= target_index <= n:
+        return False
 
-        if index == target_index:
+    skipped: list[Any] = []
+    replayed = False
+    try:
+        for index in range(1, target_index + 1):  # stop once the target is reached
+            msg = await dlq.get(no_ack=False, fail=False)
+            if msg is None:
+                break
+            if index != target_index:
+                skipped.append(msg)
+                continue
+
             envelope = DLQEnvelope.model_validate_json(msg.body)
             headers = dict(msg.headers or {})
-            headers.pop("x-retry-count", None)  # fresh retry budget
-
-            replay = Message(
-                body=json.dumps(envelope.original).encode("utf-8"),
-                headers=headers,
-                delivery_mode=DeliveryMode.PERSISTENT,
-                content_type="application/json",
+            headers.pop("x-retry-count", None)
+            await channel.default_exchange.publish(
+                Message(
+                    body=json.dumps(envelope.original).encode("utf-8"),
+                    headers=headers,
+                    delivery_mode=DeliveryMode.PERSISTENT,
+                    content_type="application/json",
+                ),
+                routing_key=main_name,
             )
-            await channel.default_exchange.publish(replay, routing_key=main_name)
             await msg.ack()
             print(
                 f"Replayed #{index} to {main_queue.name} "
@@ -148,17 +141,9 @@ async def _replay_message(
                 "Removed from DLQ."
             )
             replayed = True
-        else:
-            # Not the target — put it back.
-            republish = Message(
-                body=msg.body,
-                headers=dict(msg.headers or {}),
-                delivery_mode=DeliveryMode.PERSISTENT,
-                content_type="application/json",
-            )
-            await channel.default_exchange.publish(republish, routing_key=dlq_name)
-            await msg.ack()
-
+    finally:
+        for msg in skipped:
+            await msg.nack(requeue=True)
     return replayed
 
 
