@@ -313,7 +313,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
 
 ### Tasks
 
-- [ ] **Task 7.1: Normal-path verification.**
+- [x] **Task 7.1: Normal-path verification.**
   - `docker compose down && docker compose up --build`.
   - Publish 100 position events via `mosquitto_pub` (or let gps_service run for 5 minutes).
   - Verify each event in DB exactly once (query counts).

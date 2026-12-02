@@ -798,3 +798,31 @@ means a message that arrives just after a `get` timed out waits up to ~1 s
 before the next poll. At the demo's ~1.6 msg/s this rarely bites (the next
 message arrives before the 1 s window elapses), but it's the reason "typical
 <100 ms" is not "always <100 ms."
+
+
+## 15. End-to-End Verification
+
+### 15.1 Normal path (cold start)
+
+`docker compose down && docker compose up -d --build` brings up all nine
+services; `docker compose ps` reports `db`, `redis`, `rabbitmq`, `backend`,
+`gps-worker`, and `occupancy-worker` healthy (and `mqtt`, `gps_service`,
+`passenger_service` up) within ~25 seconds.
+
+Within ~30 seconds of the backend reporting healthy:
+
+- `rabbitmqctl list_queues name messages` shows `positions` and `occupancy`
+  at 0, both `.dlq` queues at 0 — the workers drain faster than the
+  ~1.8 msg/s producer (3 vehicles × 1 position / 5 s).
+- `docker compose logs backend` shows `Enqueued GPS update for vehicle ...`
+  with correlation_ids, and `Enqueued occupancy ...` on stop arrivals.
+- `docker compose logs gps-worker` shows a `Processed position for vehicle
+  ...` line for every enqueued correlation_id.
+- `docker compose logs occupancy-worker` shows `Processed occupancy ...
+  inserted=True` matching the enqueued occupancy key.
+
+The read API (`GET /api/v1/vehicles`) is auth-gated (401 without a bearer
+token); the DB is the source of truth for the write path, and the
+exactly-once / no-loss properties are verified in §14.9 and §14.10. This
+section verifies the cold-start smoke path: all services up, pipeline
+flowing, queues draining.
