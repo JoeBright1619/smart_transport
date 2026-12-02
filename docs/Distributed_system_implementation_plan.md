@@ -328,7 +328,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
   - Paste query outputs.
   - **Commit:** `docs: record failure-path end-to-end verification`
 
-- [ ] **Task 7.3: DLQ verification.**
+- [x] **Task 7.3: DLQ verification.**
   - Publish a malformed message.
   - Verify it fails N times, then lands in DLQ.
   - Run DLQ inspector, paste output.

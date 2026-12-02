@@ -891,3 +891,34 @@ the `rabbitmq_data` volume.
 
 The residual risk (long outage + short queue → DLQ) is a candidate for an
 explicit retry backoff. Everything else is handled by the existing design.
+
+### 15.3 Dead-letter queue (real production queues)
+
+With the real `positions` queue and the real `positions.dlq` (not a test
+queue), a malformed body was published directly to `positions`, bypassing the
+subscriber's validation:
+
+    {"not": "a valid position"}
+
+The worker's `_handle` called `PositionMessage.model_validate(body)`, which
+raised `ValidationError` (4 errors: `position`/`correlation_id`/`enqueued_at`
+missing, `not` extra-forbidden). The consumer retried 3 times
+(`x-retry-count` 1→2→3, ~40 ms per attempt — validation fails instantly, no
+DNS timeout), then routed the message to `positions.dlq` as a `DLQEnvelope`:
+
+    attempts=3  ValidationError: 4 validation errors for PositionMessage
+    position: Field required
+    correlation_id: Field required
+    enqueued_at: Field required
+    not: Extra inputs are not permitted
+
+`python -m scripts.inspect_dlq positions` listed it (index #1, timestamp,
+attempts, full error). `--replay 1` republished the original body to
+`positions` (stripping `x-retry-count`) and ACKed the DLQ copy. The replayed
+message failed validation 3 more times and re-DLQ'd — replay restores the
+retry budget but does not fix a permanently invalid message. That is the
+intended behavior: a human must fix the producer or purge the message, not
+expect replay to succeed.
+
+No telemetry rows were added (the poison message never reaches
+`process_gps_update`).
