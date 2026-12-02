@@ -320,7 +320,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
   - Paste query outputs into the commit body.
   - **Commit:** `docs: record normal-path end-to-end verification`
 
-- [ ] **Task 7.2: Failure-path verification.**
+- [x] **Task 7.2: Failure-path verification.**
   - `docker compose stop db`.
   - Publish 50 messages.
   - `docker compose start db`.

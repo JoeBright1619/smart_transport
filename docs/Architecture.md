@@ -826,3 +826,68 @@ token); the DB is the source of truth for the write path, and the
 exactly-once / no-loss properties are verified in §14.9 and §14.10. This
 section verifies the cold-start smoke path: all services up, pipeline
 flowing, queues draining.
+
+### 15.2 Failure path
+
+Two failure modes were tested: DB down (the worker can't write) and worker
+down (nothing consumes). They exercise different parts of the pipeline and
+have different characteristics.
+
+#### (a) DB down — retries absorb a transient outage
+
+With the DB stopped, 50 test messages were published (plus ~24 live messages
+accumulated during the outage). The worker's `process_gps_update` raised
+`gaierror` on each attempt (Docker's DNS can't resolve `db` while the
+container is stopped). Each failed attempt logged `Handler failed on positions
+(attempt N/3); re-publishing with x-retry-count=N`. Each attempt took ~8 s
+(the DNS resolver's timeout), and with `prefetch_count=1` the worker cycles
+through the queue one message at a time — so retries are naturally spaced by
+the other messages ahead of them.
+
+The `positions` queue grew to 74 (50 test + 24 live) during the ~60 s outage.
+When the DB returned, the retries succeeded, the queue drained to 0, and
+**no message was lost and none reached the DLQ**. The 50 test messages were
+each processed exactly once (`e2e-7.2b-` grep: 50).
+
+**Why no DLQ avalanche:** a message only exhausts `max_retries` if it cycles
+3 times before the DB returns. With `prefetch_count=1` and a non-trivial queue
+depth, the worker retries message #1, re-publishes it, moves to message #2,
+etc. — so each message's 3 retries span `3 × (queue_length × per-attempt)`,
+not `3 × per-attempt`. During a 60 s outage with 50+ messages in flight, no
+single message cycled 3 times. The failure path is robust for realistic
+outages.
+
+**Residual risk:** a *long* outage with a *short* queue — e.g. the DB down for
+minutes with only 2–3 messages in flight — would exhaust each message's
+retries (`3 × 8 s = 24 s`) and DLQ them. The natural spacing is a de facto
+backoff, but it depends on the resolver's timeout and the queue depth, not on
+a designed policy. An explicit `WORKER_RETRY_BACKOFF_SECONDS` would make it
+deliberate. Tracked as a candidate follow-up.
+
+#### (b) Worker down — the queue buffers
+
+With `gps-worker` stopped and the DB up, 50 test messages were published. The
+backend kept enqueueing live positions (the MQTT subscriber is unaffected by
+the worker's absence — that's the point of the queue). `positions` grew from
+~0 to 203 (50 test + ~153 live over ~85 s). Nothing consumed; nothing was
+lost.
+
+On `docker compose start gps-worker`, the worker drained all 203 messages in
+under 5 s. The 50 test messages were each processed exactly once
+(`e2e-7.2b-worker-` grep: 50). Telemetry delta: 224 (50 test + 174 live that
+accumulated during the downtime and drained on restart).
+
+**This is the queue's primary purpose:** decoupling ingestion from
+consumption. Worker downtime causes latency (messages wait), not loss. The
+queue depth is the buffer; its size is bounded only by RabbitMQ's memory and
+the `rabbitmq_data` volume.
+
+#### Summary
+
+| Failure | Messages wait in | Retry path | DLQ? | Loss? |
+|---|---|---|---|---|
+| DB down (~60 s) | `positions` (retried) | `gaierror` → x-retry-count 1→2→3 | no | no (50/50) |
+| Worker down (~85 s) | `positions` (unconsumed) | not exercised | no | no (50/50) |
+
+The residual risk (long outage + short queue → DLQ) is a candidate for an
+explicit retry backoff. Everything else is handled by the existing design.
