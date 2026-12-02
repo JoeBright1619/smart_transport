@@ -922,3 +922,53 @@ expect replay to succeed.
 
 No telemetry rows were added (the poison message never reaches
 `process_gps_update`).
+
+---
+
+## 16. Possible Future Phases
+
+The distributed-systems implementation (async pipeline, retries, DLQs,
+scaling, eventual consistency) is complete and verified (§14–§15). What
+remains is **breadth**, not depth: extensions that are valid engineering but
+do not make the system meaningfully *more distributed*. They are listed here
+as the architecture's possible directions, not as defects.
+
+### 16.1 Caching layer
+
+A read-through cache (Redis) in front of the read API — vehicle state,
+route/stop lookups, analytics aggregates — would cut Postgres read load and
+API latency. The existing Redis instance (already used for WebSocket pub/sub)
+is the natural home. This is a classic performance/breadth step; it does not
+change the consistency model (§14.11) — cached reads would be stale by the
+TTL, an additional (bounded) lag on top of the write-path lag.
+
+### 16.2 Observability
+
+Metrics (Prometheus), structured logs (`structlog`), and tracing (OpenTelemetry)
+would make the pipeline observable in production. The single most valuable
+metric is **queue depth** — the 36k-message backlog (§14.10) was invisible
+because nothing watched it. This is operability, not distributed-systems
+depth, but it is the highest-value breadth item.
+
+### 16.3 MCP / agent integration
+
+Exposing the fleet data and control surface via the Model Context Protocol
+(MCP) would let an LLM agent query vehicles, routes, and trips, and (with
+guardrails) trigger actions like acknowledging alerts. This is an
+integration layer, not a distributed-systems concern — the queue, workers,
+and consistency model are unaffected.
+
+### 16.4 Push model / fair dispatch
+
+Switching `RabbitMQConsumer` from the pull model (`queue.get()`) to the push
+model (`basic.consume` + `prefetch_count`) would give broker-side fair
+dispatch across N workers — relevant at high throughput, not at this scale
+(§14.2, §14.8). A targeted upgrade, not a new concept.
+
+### 16.5 Multi-region / multi-broker
+
+Running RabbitMQ as a cluster with mirrored queues, and the workers in
+multiple regions, would add geographic resilience. This is the one item that
+*is* a distributed-systems extension (consensus, partition tolerance,
+cross-region latency) — but it's a large jump in operational complexity for a
+demo-scale system.
