@@ -335,7 +335,7 @@ Integration tests that need a running RabbitMQ container are marked with `@pytes
   - Replay via inspector, verify it processes.
   - **Commit:** `docs: record DLQ end-to-end verification`
 
-- [ ] **Task 7.4: Phase completion summary.**
+- [x] **Task 7.4: Phase completion summary.**
   - Update `docs/Architecture.md` roadmap section: what shipped, what was learned, what remains.
   - Note explicitly that after this plan, the transport project is "distributed systems complete" and further phases are optional breadth rather than depth.
   - **Commit:** `docs: close distributed systems implementation plan`
@@ -413,3 +413,71 @@ After Phase 7 lands, the transport project is **complete for the purposes of por
 - Cross-service auth (universal tokens)
 
 Further roadmap phases (caching, observability, MCP) are **breadth**, not depth. They're valid learning, but they no longer make the project meaningfully more "distributed systems" than it already is. Recommendation from the planning conversation: do this plan, then switch to a second project in a different domain.
+
+
+---
+
+## Not implemented in this plan (deferred, with rationale)
+
+The implementation surfaced real gaps that were **out of scope for the plan's
+goal** (prove the distributed-systems patterns) but matter for production.
+They are not defects in what shipped — they are the boundary between "the
+patterns work" and "this runs in production."
+
+### Correctness / data integrity
+
+- **Telemetry dedup.** The `telemetry` table has no unique constraint on
+  `(tenant_id, vehicle_id, timestamp)`. A pre-existing duplicate (from the
+  36k-message backlog drain) proves duplicates are reachable under the
+  at-least-once retry/redelivery paths. *Fix:* Alembic migration + `INSERT ...
+  ON CONFLICT DO NOTHING` in `gps_handler.process_gps_update`, mirroring
+  `occupancy_service.record`. *Effort:* ~1 day.
+
+- **Explicit retry backoff.** `_handle_failure` re-publishes immediately.
+  The DB-down test showed the *incidental* spacing (DNS timeout +
+  `prefetch_count=1` + queue depth) absorbs realistic outages, but a long
+  outage with a short queue would DLQ every message. *Fix:*
+  `WORKER_RETRY_BACKOFF_SECONDS` + `await asyncio.sleep(backoff)` before
+  re-publish. *Effort:* ~half a day.
+
+### Operability
+
+- **Consumption-based healthchecks.** The worker healthcheck is `pgrep`-based;
+  it passes on a connected-but-wedged worker (the 36k-message backlog was
+  invisible for ~6 hours). *Fix:* a `/health` endpoint reporting
+  `last_processed_at`, or a `list_queues`-depth monitor. *Effort:* ~1 day.
+
+- **Observability.** No metrics, structured logs, or tracing. *Fix:*
+  Prometheus endpoint + Grafana (queue depth, throughput, `_handle` p50/p99,
+  DLQ depth); `structlog`. *Effort:* ~2–3 days.
+
+- **DLQ bulk operations.** The inspector CLI lists/replays one message at a
+  time; a 1000-message DLQ has no "replay all" or "purge all". *Fix:*
+  `--replay-all` / `--purge` flags. *Effort:* ~half a day.
+
+### Scale / resilience
+
+- **Push model for fair dispatch.** N workers are N competing pollers; no
+  broker-side fair dispatch. Fine at this scale (4/4/4 distribution verified),
+  but the push model (`basic.consume` + `prefetch_count`) is the high-
+  throughput answer. *Fix:* `RabbitMQConsumer` rewrite to `queue.consume()`.
+  *Effort:* ~1 day.
+
+- **Producer rate limit / queue bound.** No `x-max-length`; an unbounded
+  producer would grow the queue without limit. *Fix:* `x-max-length` arg or a
+  producer-side rate limiter. *Effort:* ~half a day.
+
+- **Head-of-line blocking.** With `prefetch_count=1`, a single slow message
+  stalls the worker's loop. *Fix:* `prefetch_count > 1` or a per-message
+  timeout. *Effort:* ~half a day.
+
+### Why these were deferred
+
+The plan's goal was **depth**: prove the distributed-systems patterns
+(async processing, retries, DLQs, scaling, eventual consistency). It
+succeeded — §14–§15 of `Architecture.md` document the shipped behavior and
+its end-to-end verification. The items above are **hardening** — they make
+the system production-ready, but they don't teach a new distributed-systems
+concept. The concrete findings from the implementation (the backlog incident,
+the telemetry duplicate, the DB-down test) are what motivate each one; see
+`Architecture.md` for the evidence.
